@@ -1,4 +1,4 @@
-"""Play a Mac file or a web video on the TV over DLNA."""
+"""Play a Mac file (video or music) or a web video on the TV over DLNA."""
 import glob, hashlib, json, os, re, secrets, shutil, socket, subprocess, threading, time, unicodedata, urllib.request
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -390,6 +390,11 @@ def keyframe(path, t):
     return float(m[0]) if m else t
 
 
+# Sound the TV plays as it is: ffprobe container name -> (codecs, type)
+MUSIC = {"mp3": (("mp3",), "audio/mpeg"), "flac": (("flac",), "audio/flac"), "wav": (("pcm_s16le",), "audio/wav"),
+         "mov,mp4,m4a,3gp,3g2,mj2": (("aac",), "audio/mp4")}
+
+
 class Player:
     def __init__(self, tv):
         self.tv, self.lock = tv, threading.RLock()
@@ -398,7 +403,7 @@ class Player:
         self.share = None
         self.last_state, self.jumped, self.seek_no = "", 0, 0
         self.live, self.offset, self.total = None, 0, 0  # live: function(start) -> ffmpeg command
-        self.path, self.subs, self.sub, self.sub_srv = "", [], None, None
+        self.path, self.subs, self.sub, self.sub_srv, self.music = "", [], None, None, ""
         self.sending = threading.Lock()
 
     def soap(self, act, args="", timeout=6):
@@ -433,7 +438,7 @@ class Player:
                 self.share = None
             self.close_srv()
             self.live, self.offset, self.total = None, 0, 0
-            self.path, self.subs, self.sub = "", [], None
+            self.path, self.subs, self.sub, self.music = "", [], None, ""
             self.phase, self.note, self.title = "idle", "", ""
             return self.job
 
@@ -550,14 +555,16 @@ class Player:
         return got["f"]
 
     def prepare(self, job, path):
-        r = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title",
+        r = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title:format_tags=title,artist:stream_disposition=attached_pic",
                             "-of", "json", path], capture_output=True, text=True, timeout=30)
         info = json.loads(r.stdout or "{}")
         st = info.get("streams", [])
-        v = next((s for s in st if s.get("codec_type") == "video"), None)
+        v = next((s for s in st if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
         a = next((s for s in st if s.get("codec_type") == "audio"), None)
         if not v:
-            raise MediaError("This file has no video in it.")
+            if not a:
+                raise MediaError("This file has no video or music in it.")
+            return self.prepare_music(job, path, info, a.get("codec_name"))
         vc, fmt = v.get("codec_name"), info.get("format", {}).get("format_name", "")
         vok = vc == "hevc" or (vc == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p"))
         aok = not a or a.get("codec_name") in ("aac", "ac3", "eac3", "mp3")
@@ -579,6 +586,25 @@ class Player:
             # Start with a Persian subtitle, or any subtitle file next to the video.
             self.sub = next((x for x in self.subs if x["lang"] == "Persian"), next((x for x in self.subs if "file" in x), None))
         return path
+
+    def prepare_music(self, job, path, info, codec):
+        fmt = info.get("format", {})
+        tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+        codecs, kind = MUSIC.get(fmt.get("format_name", ""), ((), ""))
+        play = path
+        if codec not in codecs:  # such as Apple Lossless, Ogg or Opus: a song converts in a few seconds
+            self.set(job, "preparing", "Converting the song")
+            play, kind = f"{CACHE}/tv-{job}-song.mp3", "audio/mpeg"
+            code, tail = self.spawn(job, [tool("ffmpeg"), "-v", "error", "-y", "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-b:a", "320k", play], lambda x: None)
+            if code:
+                raise MediaError("Could not convert this song.")
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            if tags.get("title"):
+                self.title = " - ".join(x for x in (tags.get("artist"), tags["title"]) if x)
+            self.live, self.total, self.path, self.music = None, int(float(fmt.get("duration") or 0)), play, kind
+        return play
 
     def sub_text(self, job, path, sub):
         os.makedirs(CACHE, exist_ok=True)
@@ -637,7 +663,7 @@ class Player:
         live, sub, base, caption, sub_srv = self.live, self.sub, at, "", None
         with open(path, "rb") as f:
             mkv = f.read(4) == b"\x1aE\xdf\xa3"
-        ctype = "video/x-matroska" if mkv else "video/mp4"
+        ctype = self.music or ("video/x-matroska" if mkv else "video/mp4")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect((self.tv.ip, 9))
         ip = s.getsockname()[0]
@@ -680,7 +706,7 @@ class Player:
         cap = "".join(f'<sec:{t} sec:type="srt">{caption}</sec:{t}>' for t in ("CaptionInfo", "CaptionInfoEx")) if caption else ""
         didl = ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
                 'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="1" parentID="0" restricted="1">'
-                f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class>'
+                f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.{"audioItem.musicTrack" if ctype.startswith("audio/") else "videoItem"}</upnp:class>'
                 f'<res protocolInfo="http-get:*:{ctype}:{flags}"{size}>{url}</res>{cap}</item></DIDL-Lite>')
         for attempt in range(4):
             try:
@@ -762,7 +788,7 @@ class Player:
 
     def status(self):
         sh = self.share
-        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh),
+        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh), "music": bool(self.music),
                "subs": [x["label"] for x in self.subs], "sub": next((i for i, x in enumerate(self.subs) if x is self.sub), -1)}
         if self.phase == "casting":
             try:
@@ -940,7 +966,7 @@ class Fast:
         self.offer = self.stats = None
 
 
-def choose(what="a video to play on the TV"):
+def choose(what="a video or song to play on the TV"):
     """Mac file dialog. Returns a path, or '' when cancelled."""
     r = subprocess.run(["osascript", "-e", "activate", "-e", f'POSIX path of (choose file with prompt "Choose {what}")'],
                        capture_output=True, text=True)

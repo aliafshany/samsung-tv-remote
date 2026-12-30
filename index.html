@@ -29,7 +29,7 @@ code{font:600 17px ui-monospace,monospace;color:var(--ink);user-select:all}[hidd
 </style>
 <header><span id="dot"></span><h1>Samsung TV</h1><span id="st">Checking</span><button id="re">Reconnect</button><button id="wk">Turn on</button><button id="pw" class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 7a8 8 0 1 0 11 0"/></svg>Power off</button></header>
 <main><div class="col">
-<section><h2>Play a video</h2><button id="ch" class="mac"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 3h8v10H4z"/></svg><b id="cht">Drop a video here</b><span>or click to choose one from this Mac</span></button>
+<section><h2>Play a video or music</h2><button id="ch" class="mac"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 3h8v10H4z"/></svg><b id="cht">Drop a video or song here</b><span>or click to choose one from this Mac</span></button>
 <form id="fp"><input type="text" id="src" placeholder="Paste a video link" aria-label="Video link or file path"><button class="go">Play</button></form></section>
 <section class="mac"><h2>Show my Mac</h2><div id="kinds" class="three"><button data-s="browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 9h18M9 5v4"/></svg>Browser tab</button><button data-s="window"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v10H4zM8 4h13v10"/></svg>Window</button><button data-s="monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg>Whole screen</button></div><button id="shr" class="go" style="width:100%" hidden>Stop sharing</button>
 <label id="fl"><input type="checkbox" id="fa" checked> Fast mode: almost no delay, uses the TV's browser</label>
@@ -104,8 +104,8 @@ let dn=0;const dz=v=>$('drop').hidden=!v,ok=e=>[...e.dataTransfer.types].some(t=
 addEventListener('dragenter',e=>{if(ok(e)){e.preventDefault();dn++;dz(true)}});addEventListener('dragleave',()=>{if(--dn<=0){dn=0;dz(false)}});
 addEventListener('dragover',e=>{if(ok(e)){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
 addEventListener('drop',async e=>{if(!ok(e))return;e.preventDefault();dn=0;dz(false);const f=e.dataTransfer.files[0],u=e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(x=>/^https?:/.test(x));
- if(f){$('cht').textContent='Finding '+f.name;await api('drop',{name:f.name,size:f.size,modified:f.lastModified});$('cht').textContent='Drop a video here'}else if(u)await api('play',{src:u});med()});
-let sk='';function subs(c){$('sb').hidden=!c||M.share;const k=JSON.stringify([M.subs,M.sub]);if(k===sk)return;sk=k;$('su').replaceChildren(new Option('Off',-1),...(M.subs||[]).map((l,i)=>new Option(l,i)));$('su').value=M.sub}
+ if(f){$('cht').textContent='Finding '+f.name;await api('drop',{name:f.name,size:f.size,modified:f.lastModified});$('cht').textContent='Drop a video or song here'}else if(u)await api('play',{src:u});med()});
+let sk='';function subs(c){$('sb').hidden=!c||M.share||M.music;const k=JSON.stringify([M.subs,M.sub]);if(k===sk)return;sk=k;$('su').replaceChildren(new Option('Off',-1),...(M.subs||[]).map((l,i)=>new Option(l,i)));$('su').value=M.sub}
 $('su').onchange=()=>api('sub',{i:+$('su').value}).then(()=>{sk='';med()});$('sf2').onclick=()=>api('subfile').then(med);
 let G={};function gst(g){if(!g)return;G=g;$('go').checked=g.on;$('gi').hidden=!g.on;$('ga').textContent=g.url||'(the TV is not reachable)';$('gp').textContent=g.pin;
  $('gl').replaceChildren(...g.devices.map(d=>{const l=document.createElement('li'),n=document.createElement('span'),b=document.createElement('button');n.textContent=d.name;n.dir='auto';b.textContent='Remove';b.onclick=()=>api('guests',{remove:d.id}).then(gst);l.append(n,b);return l}))}

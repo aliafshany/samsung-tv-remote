@@ -11,6 +11,7 @@ Control a Samsung smart TV from your Mac, your phone, or a colleague's computer.
 - **Remote:** arrows, Home, Back, volume, source, power, and a touchpad for the TV's browser
 - **Typing:** type into the TV's search boxes from your keyboard, in any language
 - **Videos:** drop a file on the page and it plays on the TV. Sound formats the TV cannot play, such as DTS, are converted while the video plays
+- **Music:** play a song from the Mac, one at a time
 - **Subtitles:** files next to the video, subtitles inside the video, or one you choose
 - **Screen sharing:** show a Chrome tab, a window or the whole screen, with almost no delay in Fast mode
 - **Phones and other computers:** let people on the same Wi-Fi use the remote with a PIN
