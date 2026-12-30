@@ -1,6 +1,7 @@
 """Play a Mac file (video or music) or a web video on the TV over DLNA."""
 import glob, hashlib, json, os, re, secrets, shutil, socket, subprocess, threading, time, unicodedata, urllib.request
 from html import escape
+from urllib.parse import urljoin
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CACHE = os.path.expanduser("~/Library/Caches/tv-dashboard")
@@ -101,10 +102,10 @@ def file_server(ip, tv_ip, path, ctype, caption=""):
 LIVE = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000"
 
 
-def live_server(ip, tv_ip, cmd, total, on_start, caption=""):
+def live_server(ip, tv_ip, cmd, total, on_start, caption="", channel=False):
     """Stream ffmpeg's output straight to the TV, converting only as fast as it plays."""
     url_path = f"/{secrets.token_hex(8)}.ts"
-    procs = set()
+    procs, closed = set(), threading.Event()
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -131,24 +132,29 @@ def live_server(ip, tv_ip, cmd, total, on_start, caption=""):
                 self.send_header("MediaInfo.sec", f"SEC_Duration={total * 1000};")
             self.send_header("Connection", "close")
             self.send_header("transferMode.dlna.org", "Streaming")
-            self.send_header("contentFeatures.dlna.org", LIVE)
+            self.send_header("contentFeatures.dlna.org", SHARE if channel else LIVE)
             if caption:
                 self.send_header("CaptionInfo.sec", caption)
             self.end_headers()
             if not body:
                 return
             on_start(start)
-            p = subprocess.Popen(cmd(start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-            procs.add(p)
-            try:
-                while chunk := p.stdout.read(188 * 1024):
-                    self.wfile.write(chunk)
-            except OSError:
-                pass
-            finally:
-                p.kill()
-                p.wait()
-                procs.discard(p)
+            again = True
+            while again:
+                began = time.time()
+                p = subprocess.Popen(cmd(start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                procs.add(p)
+                try:
+                    while chunk := p.stdout.read1(188 * 1024):
+                        self.wfile.write(chunk)
+                    # A channel that drops out after playing for a while is picked up again.
+                    again = channel and not closed.is_set() and time.time() - began > 10
+                except OSError:
+                    again = False
+                finally:
+                    p.kill()
+                    p.wait()
+                    procs.discard(p)
 
     class S(ThreadingHTTPServer):
         daemon_threads = True
@@ -158,6 +164,7 @@ def live_server(ip, tv_ip, cmd, total, on_start, caption=""):
 
         def server_close(self):
             super().server_close()
+            closed.set()
             for p in list(procs):
                 p.kill()
 
@@ -390,6 +397,29 @@ def keyframe(path, t):
     return float(m[0]) if m else t
 
 
+def best_variant(url, tallest=1080):
+    """A channel's playlist lists several qualities: take the best one up to 1080p."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12) as r:
+            text, base = r.read(500_000).decode(errors="replace"), r.geturl()
+    except (OSError, ValueError):
+        raise MediaError("This channel is not answering. Try again, or switch your VPN on or off.")
+    if "#EXTM3U" not in text:
+        raise MediaError("This channel is off the air right now.")
+    found, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("#EXT-X-STREAM-INF"):
+            size, rate = re.search(r"RESOLUTION=\d+x(\d+)", line), re.search(r"[:,]BANDWIDTH=(\d+)", line)
+            uri = next((x.strip() for x in lines[i + 1:] if x.strip() and not x.startswith("#")), "")
+            if uri:
+                found.append((int(size[1]) if size else 0, int(rate[1]) if rate else 0, urljoin(base, uri)))
+    if found:
+        return max([f for f in found if f[0] <= tallest + 8] or [min(found)])[2]
+    if "#EXTINF" not in text:
+        raise MediaError("This channel is off the air right now.")
+    return base
+
+
 # Sound the TV plays as it is: ffprobe container name -> (codecs, type)
 MUSIC = {"mp3": (("mp3",), "audio/mpeg"), "flac": (("flac",), "audio/flac"), "wav": (("pcm_s16le",), "audio/wav"),
          "mov,mp4,m4a,3gp,3g2,mj2": (("aac",), "audio/mp4")}
@@ -403,7 +433,7 @@ class Player:
         self.share = None
         self.last_state, self.jumped, self.seek_no = "", 0, 0
         self.live, self.offset, self.total = None, 0, 0  # live: function(start) -> ffmpeg command
-        self.path, self.subs, self.sub, self.sub_srv, self.music = "", [], None, None, ""
+        self.path, self.subs, self.sub, self.sub_srv, self.music, self.channel = "", [], None, None, "", False
         self.sending = threading.Lock()
 
     def soap(self, act, args="", timeout=6):
@@ -438,7 +468,7 @@ class Player:
                 self.share = None
             self.close_srv()
             self.live, self.offset, self.total = None, 0, 0
-            self.path, self.subs, self.sub, self.music = "", [], None, ""
+            self.path, self.subs, self.sub, self.music, self.channel = "", [], None, "", False
             self.phase, self.note, self.title = "idle", "", ""
             return self.job
 
@@ -498,6 +528,35 @@ class Player:
         with self.lock:
             self.phase, self.title = "preparing", src if web else os.path.basename(src)
         threading.Thread(target=self.run, args=(job, src, bool(web)), daemon=True).start()
+
+    def watch(self, name, url):
+        """Play a live channel."""
+        job = self.cancel()
+        with self.lock:
+            self.phase, self.title, self.note, self.channel = "loading", name, "Opening the channel", True
+        threading.Thread(target=self.run_channel, args=(job, url), daemon=True).start()
+
+    def run_channel(self, job, url):
+        try:
+            src = best_variant(url)
+
+            def cmd(start):
+                return [tool("ffmpeg"), "-v", "error", "-rw_timeout", "15000000", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+                        "-c", "copy", "-f", "mpegts", "-flush_packets", "1", "pipe:1"]
+
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((self.tv.ip, 9))
+            ip = s.getsockname()[0]
+            s.close()
+            srv, link = live_server(ip, self.tv.ip, cmd, 0, lambda start: None, channel=True)
+            self.send(job, srv, link, "video/mpeg", SHARE, "")
+        except Exception as e:
+            log("channel", repr(e))
+            with self.lock:
+                if job == self.job:
+                    title = self.title
+                    self.cancel()
+                    self.phase, self.title, self.note = "error", title, str(e) if isinstance(e, MediaError) else "Could not open this channel."
 
     def run(self, job, src, web):
         try:
@@ -788,7 +847,7 @@ class Player:
 
     def status(self):
         sh = self.share
-        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh), "music": bool(self.music),
+        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh), "music": bool(self.music), "channel": self.channel,
                "subs": [x["label"] for x in self.subs], "sub": next((i for i, x in enumerate(self.subs) if x is self.sub), -1)}
         if self.phase == "casting":
             try:

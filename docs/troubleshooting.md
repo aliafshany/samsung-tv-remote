@@ -12,6 +12,8 @@
 
 **Sound plays on both the Mac and the TV.** Share a browser tab instead of a window or the whole screen. Chrome can only mute a shared tab.
 
+**A live channel does not open.** The channel may be off the air, or blocked from your connection. Try again with your VPN switched on or off.
+
 **YouTube links fail.** YouTube often refuses downloads. Open the video in Chrome and share that tab.
 
 **A phone cannot open the address.** It must be on the same Wi-Fi, not a guest network, and a VPN on the phone may block local addresses.

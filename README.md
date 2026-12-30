@@ -11,6 +11,7 @@ Control a Samsung smart TV from your Mac, your phone, or a colleague's computer.
 - **Remote:** arrows, Home, Back, volume, source, power, and a touchpad for the TV's browser
 - **Typing:** type into the TV's search boxes from your keyboard, in any language
 - **Videos:** drop a file on the page and it plays on the TV. Sound formats the TV cannot play, such as DTS, are converted while the video plays
+- **Live TV:** Iranian channels from Telewebion, played on the TV with one click
 - **Music:** play a song from the Mac, one at a time
 - **Subtitles:** files next to the video, subtitles inside the video, or one you choose
 - **Screen sharing:** show a Chrome tab, a window or the whole screen, with almost no delay in Fast mode
@@ -54,6 +55,10 @@ More help: [troubleshooting](docs/troubleshooting.md), [how it works](docs/how-i
 
 Guests get the remote, typing, web links and playback controls. They cannot browse or play files from your Mac, or share a screen. You can remove any device from the same place.
 
+## Live TV channels
+
+The list is in `channels.json`: a name, a name in the local language and an HLS (`.m3u8`) address for each channel. Add any stream you are allowed to watch, then run `./mac/build.sh --install` again. The channels belong to their broadcasters, and an address can change or stop working at any time.
+
 ## Known limits
 
 - Playing a file keeps using the Mac, so the Mac has to stay awake.
@@ -63,4 +68,4 @@ Guests get the remote, typing, web links and playback controls. They cannot brow
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Samsung.
+[MIT](LICENSE). The bundled [Vazirmatn](https://github.com/rastikerdar/vazirmatn) font uses the [Open Font License](vazirmatn-OFL.txt). Not affiliated with Samsung or any broadcaster.

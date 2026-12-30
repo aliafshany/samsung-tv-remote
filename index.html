@@ -1,7 +1,9 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TV Remote</title>
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#161616);--pane:light-dark(#f1f1ef,#222221);--key:light-dark(#fff,#31312f);--press:light-dark(#e3e3df,#454542);--ink:light-dark(#161616,#f4f4f1);--dim:light-dark(#5c5c58,#aaaaa4);--ac:light-dark(#0b57d0,#8ab4ff);--on:light-dark(#fff,#0c1a33);--bad:light-dark(#b3261e,#ff9a8f);--line:light-dark(#d9d9d4,#3a3a37)}
-*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:130px}
+@font-face{font-family:Vazirmatn;src:url(/vazirmatn.woff2) format("woff2");font-weight:100 900;unicode-range:U+0600-06FF,U+200C-200F,U+FB50-FDFF,U+FE70-FEFF}
+#cl{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px}#cl button{display:grid;gap:1px;text-align:start;padding:9px 13px}#cl span{color:var(--dim);font-size:14px}#cl [aria-pressed=true]{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac)}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Vazirmatn,-apple-system,system-ui,sans-serif;padding-bottom:130px}
 header{display:flex;align-items:center;gap:12px;padding:14px max(20px,calc(50vw - 540px))}h1{font-size:22px;margin:0;line-height:1.1}#st{color:var(--dim);flex:1;font-size:15px}
 main{max-width:1120px;margin:auto;padding:6px 20px;display:grid;gap:28px;grid-template-columns:minmax(0,1fr) 350px;align-items:start}
 h2{font-size:18px;margin:0 0 12px}.col>section+section{margin-top:30px}p{margin:8px 0 0;color:var(--dim);font-size:14px}
@@ -31,6 +33,7 @@ code{font:600 17px ui-monospace,monospace;color:var(--ink);user-select:all}[hidd
 <main><div class="col">
 <section><h2>Play a video or music</h2><button id="ch" class="mac"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 3h8v10H4z"/></svg><b id="cht">Drop a video or song here</b><span>or click to choose one from this Mac</span></button>
 <form id="fp"><input type="text" id="src" placeholder="Paste a video link" aria-label="Video link or file path"><button class="go">Play</button></form></section>
+<section><h2>Live TV</h2><div id="cl"></div></section>
 <section class="mac"><h2>Show my Mac</h2><div id="kinds" class="three"><button data-s="browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 9h18M9 5v4"/></svg>Browser tab</button><button data-s="window"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v10H4zM8 4h13v10"/></svg>Window</button><button data-s="monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg>Whole screen</button></div><button id="shr" class="go" style="width:100%" hidden>Stop sharing</button>
 <label id="fl"><input type="checkbox" id="fa" checked> Fast mode: almost no delay, uses the TV's browser</label>
 <p id="sf">Browser tab is best for video: the sound plays on the TV only.</p></section>
@@ -105,8 +108,9 @@ addEventListener('dragenter',e=>{if(ok(e)){e.preventDefault();dn++;dz(true)}});a
 addEventListener('dragover',e=>{if(ok(e)){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
 addEventListener('drop',async e=>{if(!ok(e))return;e.preventDefault();dn=0;dz(false);const f=e.dataTransfer.files[0],u=e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(x=>/^https?:/.test(x));
  if(f){$('cht').textContent='Finding '+f.name;await api('drop',{name:f.name,size:f.size,modified:f.lastModified});$('cht').textContent='Drop a video or song here'}else if(u)await api('play',{src:u});med()});
-let sk='';function subs(c){$('sb').hidden=!c||M.share||M.music;const k=JSON.stringify([M.subs,M.sub]);if(k===sk)return;sk=k;$('su').replaceChildren(new Option('Off',-1),...(M.subs||[]).map((l,i)=>new Option(l,i)));$('su').value=M.sub}
+let sk='';function subs(c){$('sb').hidden=!c||M.share||M.music||M.channel;const k=JSON.stringify([M.subs,M.sub]);if(k===sk)return;sk=k;$('su').replaceChildren(new Option('Off',-1),...(M.subs||[]).map((l,i)=>new Option(l,i)));$('su').value=M.sub}
 $('su').onchange=()=>api('sub',{i:+$('su').value}).then(()=>{sk='';med()});$('sf2').onclick=()=>api('subfile').then(med);
+fetch('/api/channels').then(r=>r.json()).then(l=>$('cl').replaceChildren(...l.map(c=>{const b=document.createElement('button'),n=document.createElement('b'),s=document.createElement('span');n.textContent=c.name;s.textContent=c.local;s.lang='fa';s.dir='rtl';s.style.textAlign='left';b.dataset.n=c.name;b.append(n,s);b.onclick=()=>api('live',{id:c.id}).then(med);return b}))).catch(()=>{});
 let G={};function gst(g){if(!g)return;G=g;$('go').checked=g.on;$('gi').hidden=!g.on;$('ga').textContent=g.url||'(the TV is not reachable)';$('gp').textContent=g.pin;
  $('gl').replaceChildren(...g.devices.map(d=>{const l=document.createElement('li'),n=document.createElement('span'),b=document.createElement('button');n.textContent=d.name;n.dir='auto';b.textContent='Remove';b.onclick=()=>api('guests',{remove:d.id}).then(gst);l.append(n,b);return l}))}
 $('go').onchange=()=>api('guests',{on:$('go').checked}).then(gst);$('gn').onclick=()=>api('guests',{newPin:true}).then(gst);
@@ -115,7 +119,7 @@ const ctl=(cmd,value)=>api('media',{cmd,value}).then(()=>setTimeout(med,300));
 async function med(){try{M=await(await fetch('/api/media')).json()}catch{return}
  $('im').textContent=M.ime?'(text box open)':'';if(M.ime&&!ime){$('t').value=M.imeText||''}ime=M.ime;
  const c=M.phase==='casting';subs(c);$('now').hidden=M.phase==='idle';$('ti').textContent=M.title;$('no').textContent=c?({PLAYING:'Playing',PAUSED_PLAYBACK:'Paused',TRANSITIONING:'Loading',STOPPED:'Finished',NO_MEDIA_PRESENT:'Finished'}[M.state]||'Waiting for the TV'):M.note;
- $('sk').hidden=!c||!M.dur;for(const b of ['b30','pp','f30','pos'])$(b).disabled=c&&!['PLAYING','PAUSED_PLAYBACK'].includes(M.state);for(const b of ['b30','pp','f30'])$(b).hidden=!c||M.share;if(M.share&&c&&M.state==='PLAYING')$('no').textContent='Live on the TV'+(M.delay>0?', about '+Math.round(M.delay)+' s behind':'')+(SH?'. '+SH.info:'');if(SH&&SH.on&&!SH.fast&&!M.share)endShare();$('pp').textContent=M.state==='PAUSED_PLAYBACK'?'Resume':'Pause';$('sp').textContent=M.phase==='error'?'Close':'Stop';if(SH&&SH.fast){$('now').hidden=false;$('ti').textContent='Mac screen';$('no').textContent='Live on the TV. '+SH.info;return}
+ $('sk').hidden=!c||!M.dur;for(const b of ['b30','pp','f30','pos'])$(b).disabled=c&&!['PLAYING','PAUSED_PLAYBACK'].includes(M.state);for(const b of ['b30','pp','f30'])$(b).hidden=!c||M.share||M.channel;for(const b of $('cl').children)b.setAttribute('aria-pressed',!!M.channel&&M.phase!=='error'&&b.dataset.n===M.title);if(M.channel&&M.state==='PLAYING')$('no').textContent='Live';if(M.share&&c&&M.state==='PLAYING')$('no').textContent='Live on the TV'+(M.delay>0?', about '+Math.round(M.delay)+' s behind':'')+(SH?'. '+SH.info:'');if(SH&&SH.on&&!SH.fast&&!M.share)endShare();$('pp').textContent=M.state==='PAUSED_PLAYBACK'?'Resume':'Pause';$('sp').textContent=M.phase==='error'?'Close':'Stop';if(SH&&SH.fast){$('now').hidden=false;$('ti').textContent='Mac screen';$('no').textContent='Live on the TV. '+SH.info;return}
  if(c&&M.dur&&!sd){$('pos').max=M.dur;$('pos').value=M.pos;$('tm').textContent=tf(M.pos)+' / '+tf(M.dur)}}
 setInterval(()=>(document.hidden&&!SH)||med(),1500);med();
 $('pos').oninput=()=>{sd=true;$('tm').textContent=tf(+$('pos').value)+' / '+tf(M.dur)};$('pos').onchange=async()=>{await ctl('seek',+$('pos').value);sd=false};

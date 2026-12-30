@@ -1,0 +1,22 @@
+[
+  {"id": "tv1", "name": "IRIB 1", "local": "شبکه یک", "url": "https://ncdn.telewebion.ir/tv1/live/playlist.m3u8"},
+  {"id": "tv2", "name": "IRIB 2", "local": "شبکه دو", "url": "https://ncdn.telewebion.ir/tv2/live/playlist.m3u8"},
+  {"id": "tv3", "name": "IRIB 3", "local": "شبکه سه", "url": "https://ncdn.telewebion.ir/tv3/live/playlist.m3u8"},
+  {"id": "tv4", "name": "IRIB 4", "local": "شبکه چهار", "url": "https://ncdn.telewebion.ir/tv4/live/playlist.m3u8"},
+  {"id": "tehran", "name": "Tehran", "local": "شبکه پنج", "url": "https://ncdn.telewebion.ir/tehran/live/playlist.m3u8"},
+  {"id": "irinn", "name": "IRINN news", "local": "شبکه خبر", "url": "https://ncdn.telewebion.ir/irinn/live/playlist.m3u8"},
+  {"id": "irinn2", "name": "IRINN 2", "local": "شبکه خبر ۲", "url": "https://ncdn.telewebion.ir/irinn2/live/playlist.m3u8"},
+  {"id": "varzesh", "name": "Varzesh sport", "local": "شبکه ورزش", "url": "https://ncdn.telewebion.ir/varzesh/live/playlist.m3u8"},
+  {"id": "nasim", "name": "Nasim", "local": "شبکه نسیم", "url": "https://ncdn.telewebion.ir/nasim/live/playlist.m3u8"},
+  {"id": "namayesh", "name": "Namayesh films", "local": "شبکه نمایش", "url": "https://ncdn.telewebion.ir/namayesh/live/playlist.m3u8"},
+  {"id": "hdtest", "name": "Tamasha", "local": "شبکه تماشا", "url": "https://ncdn.telewebion.ir/hdtest/live/playlist.m3u8"},
+  {"id": "ifilm", "name": "iFilm", "local": "آی‌فیلم", "url": "https://ncdn.telewebion.ir/ifilm/live/playlist.m3u8"},
+  {"id": "mostanad", "name": "Mostanad documentary", "local": "شبکه مستند", "url": "https://ncdn.telewebion.ir/mostanad/live/playlist.m3u8"},
+  {"id": "ofogh", "name": "Ofogh", "local": "شبکه افق", "url": "https://ncdn.telewebion.ir/ofogh/live/playlist.m3u8"},
+  {"id": "pooya", "name": "Pooya kids", "local": "شبکه پویا", "url": "https://ncdn.telewebion.ir/pooya/live/playlist.m3u8"},
+  {"id": "omid", "name": "Omid teens", "local": "شبکه امید", "url": "https://ncdn.telewebion.ir/omid/live/playlist.m3u8"},
+  {"id": "amouzesh", "name": "Amouzesh education", "local": "شبکه آموزش", "url": "https://ncdn.telewebion.ir/amouzesh/live/playlist.m3u8"},
+  {"id": "salamat", "name": "Salamat health", "local": "شبکه سلامت", "url": "https://ncdn.telewebion.ir/salamat/live/playlist.m3u8"},
+  {"id": "quran", "name": "Quran", "local": "شبکه قرآن", "url": "https://ncdn.telewebion.ir/quran/live/playlist.m3u8"},
+  {"id": "iribu", "name": "Roya", "local": "شبکه رویا", "url": "https://ncdn.telewebion.ir/iribu/live/playlist.m3u8"}
+]

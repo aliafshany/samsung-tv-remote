@@ -282,6 +282,11 @@ class TV:
         s.close()
 
 
+def channels():
+    with open(os.path.join(HERE, "channels.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
 class Guests:
     """Phones and other computers on the same Wi-Fi. Off until switched on; each device signs in with the PIN."""
 
@@ -396,6 +401,11 @@ def act(path, b):
     elif path == "/api/drop":
         f = media.locate(str(b.get("name", ""))[:300], num(b.get("size"), 0, 2**50), num(b.get("modified"), 0, 2**50))
         player.subtitle(f) if f.lower().endswith(media.SUB_EXT) else player.play(f)
+    elif path == "/api/live":
+        c = next((c for c in channels() if c["id"] == b.get("id")), None)
+        if not c:
+            raise ValueError("That channel is not in the list.")
+        player.watch(c["name"], c["url"])
     elif path == "/api/subfile":
         p = media.choose("a subtitle file")
         if p:
@@ -487,6 +497,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "forbidden"})
         if self.path == "/":
             return self.reply(200, self.page(), "text/html; charset=utf-8")
+        if self.path == "/vazirmatn.woff2":
+            with open(os.path.join(HERE, "vazirmatn.woff2"), "rb") as f:
+                return self.reply(200, f.read(), "font/woff2")
+        if self.path == "/api/channels":
+            return self.reply(200, [{k: c.get(k, "") for k in ("id", "name", "local")} for c in channels()])
         if self.path == "/api/media":
             return self.reply(200, {**player.status(), "ime": tv.ime, "imeText": tv.ime_text,
                                     "fast": fast.ready(), "fastUrl": f"{fast.ip}:{fast.PORT}" if fast.srv else "", "stats": fast.stats})
@@ -555,7 +570,7 @@ def public_link(u):
 class GuestHandler(Handler):
     guest = True
     timeout = 30
-    ALLOWED = {"/api/" + x for x in ("key", "move", "click", "text", "enter", "play", "media", "sub", "url", "app", "browser", "volume", "wake", "retry")}
+    ALLOWED = {"/api/" + x for x in ("key", "move", "click", "text", "enter", "play", "live", "media", "sub", "url", "app", "browser", "volume", "wake", "retry")}
 
     def local(self):
         return self.headers.get("Host", "").lower() in (f"{guests.ip}:{GUEST_PORT}", f"{guests.host}.local:{GUEST_PORT}")

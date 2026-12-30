@@ -8,7 +8,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" build/icon.iconset
 swiftc -O main.swift -o "$app/Contents/MacOS/TV Remote"
 swiftc icon.swift -o build/icon && build/icon build/icon.iconset
 iconutil -c icns build/icon.iconset -o "$app/Contents/Resources/icon.icns"
-cp ../server.py ../media.py ../index.html "$app/Contents/Resources/"
+cp ../server.py ../media.py ../index.html ../channels.json ../vazirmatn.woff2 ../vazirmatn-OFL.txt "$app/Contents/Resources/"
 python3 -m venv build/venv
 build/venv/bin/pip -q install --disable-pip-version-check --target "$app/Contents/Resources/lib" -r ../requirements.txt
 cat > "$app/Contents/Info.plist" <<'PLIST'
