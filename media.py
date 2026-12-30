@@ -1,0 +1,947 @@
+"""Play a Mac file or a web video on the TV over DLNA."""
+import glob, hashlib, json, os, re, secrets, shutil, socket, subprocess, threading, time, unicodedata, urllib.request
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CACHE = os.path.expanduser("~/Library/Caches/tv-dashboard")
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class MediaError(Exception):
+    pass
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def tool(name):
+    p = shutil.which(name) or f"/opt/homebrew/bin/{name}"
+    if not os.path.exists(p):
+        raise MediaError(f"{name} is not installed on this Mac.")
+    return p
+
+
+def secs(t):
+    m = re.fullmatch(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)", t or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0
+
+
+def file_server(ip, tv_ip, path, ctype, caption=""):
+    """Serve this one file, at a random address, to the TV only."""
+    url_path = f"/{secrets.token_hex(8)}{os.path.splitext(path)[1].lower()}"
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_HEAD(self):
+            self.do_GET(False)
+
+        def do_GET(self, body=True):
+            if self.client_address[0] != tv_ip or self.path != url_path:
+                self.close_connection = True
+                return self.send_error(403)
+            size = os.path.getsize(path)
+            m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")
+            a, z = 0, size - 1
+            if m and (m[1] or m[2]):
+                if m[1]:
+                    a = int(m[1])
+                    z = min(int(m[2]), z) if m[2] else z
+                else:
+                    a = max(0, size - int(m[2]))
+                if a > z:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+            else:
+                m = None
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(z - a + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if m:
+                self.send_header("Content-Range", f"bytes {a}-{z}/{size}")
+            self.send_header("transferMode.dlna.org", "Streaming")
+            self.send_header("contentFeatures.dlna.org", "DLNA.ORG_OP=01;DLNA.ORG_CI=0")
+            if caption:
+                self.send_header("CaptionInfo.sec", caption)
+            self.end_headers()
+            if ctype == "smi/caption" and body:
+                log("the TV fetched the subtitles")
+            if body:
+                left = z - a + 1
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(a)
+                        while left > 0:
+                            chunk = f.read(min(262144, left))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            left -= len(chunk)
+                except OSError:
+                    self.close_connection = True
+
+    class S(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, *a):
+            pass
+
+    s = S((ip, 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://{ip}:{s.server_port}{url_path}"
+
+
+LIVE = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+
+
+def live_server(ip, tv_ip, cmd, total, on_start, caption=""):
+    """Stream ffmpeg's output straight to the TV, converting only as fast as it plays."""
+    url_path = f"/{secrets.token_hex(8)}.ts"
+    procs = set()
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_HEAD(self):
+            self.do_GET(False)
+
+        def do_GET(self, body=True):
+            self.close_connection = True
+            if self.client_address[0] != tv_ip or self.path != url_path:
+                return self.send_error(403)
+            m = re.search(r"npt=(\d+):(\d+):(\d+)|npt=(\d+)", self.headers.get("TimeSeekRange.dlna.org") or "")
+            start = 0
+            if m:
+                start = int(m[4]) if m[4] else int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3])
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type", "video/mpeg")
+            if total > 0:
+                self.send_header("TimeSeekRange.dlna.org", f"npt={start}.000-{total}.000/{total}.000")
+                self.send_header("X-Seek-Range", f"npt={start}.000-{total}.000/{total}.000")
+                self.send_header("MediaInfo.sec", f"SEC_Duration={total * 1000};")
+            self.send_header("Connection", "close")
+            self.send_header("transferMode.dlna.org", "Streaming")
+            self.send_header("contentFeatures.dlna.org", LIVE)
+            if caption:
+                self.send_header("CaptionInfo.sec", caption)
+            self.end_headers()
+            if not body:
+                return
+            on_start(start)
+            p = subprocess.Popen(cmd(start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            procs.add(p)
+            try:
+                while chunk := p.stdout.read(188 * 1024):
+                    self.wfile.write(chunk)
+            except OSError:
+                pass
+            finally:
+                p.kill()
+                p.wait()
+                procs.discard(p)
+
+    class S(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, *a):
+            pass
+
+        def server_close(self):
+            super().server_close()
+            for p in list(procs):
+                p.kill()
+
+    s = S((ip, 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://{ip}:{s.server_port}{url_path}"
+
+
+SHARE = "DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=8D500000000000000000000000000000"
+
+
+class Share:
+    """Live screen: the page sends recorded chunks, ffmpeg repacks them, the TV reads the result."""
+
+    # The TV fills a buffer of about 4.5 s before it starts. Playing the first FAST_FOR seconds
+    # at 1/SPEED empties most of it. Below roughly 2 s left, this TV freezes and refills.
+    FAST_FOR, SPEED = 20, 0.88
+
+    def __init__(self, audio=True):
+        d, k = self.FAST_FOR, self.SPEED
+        ts = lambda n: f"if(lt({n}*TB,{d}),{n}*{k},{n}-{d * (1 - k):.4f}/TB)"
+        sound = ["-filter_complex", f"[0:a]asplit[a][b];[a]atrim=0:{d},atempo={1 / k:.5f}[x];[b]atrim=start={d},asetpts=PTS-STARTPTS[y];"
+                 "[x][y]concat=n=2:v=0:a=1[o]", "-map", "0:v:0", "-map", "[o]"] if audio else ["-map", "0:v:0"]
+        self.began = 0
+        self.id = secrets.token_hex(8)
+        self.p = subprocess.Popen(
+            [tool("ffmpeg"), "-v", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "200000", "-analyzeduration", "300000",
+             "-f", "matroska", "-i", "pipe:0", *sound, "-c:v", "copy", "-bsf:v", f"setts=pts='{ts('PTS')}':dts='{ts('DTS')}'", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000",
+             "-max_interleave_delta", "200000", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
+             "-mpegts_flags", "+pat_pmt_at_frames+resend_headers", "-f", "mpegts", "pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.cv, self.parts, self.first, self.keys = threading.Condition(), [], 0, []
+        self.closed, self.last, self.joined = False, time.time(), 0
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def write(self, data):
+        self.last = time.time()
+        self.began = self.began or self.last
+        try:
+            self.p.stdin.write(data)
+            self.p.stdin.flush()
+        except (OSError, ValueError):
+            raise MediaError("Screen sharing has stopped.")
+
+    def read(self):
+        buf, pat = b"", None  # split so that every keyframe starts a new part
+        while True:
+            data = self.p.stdout.read1(65536)
+            if not data:
+                break
+            buf += data
+            n, cut, start, pat = len(buf) // 188 * 188, [], 0, None
+            for o in range(0, n, 188):
+                pid = (buf[o + 1] & 31) << 8 | buf[o + 2]
+                if pid == 0:
+                    pat = o
+                elif buf[o + 3] & 32 and buf[o + 4] and buf[o + 5] & 64 and pid == 256 and pat is not None:
+                    cut.append(pat)
+            with self.cv:
+                for c in cut:
+                    if c > start:
+                        self.parts.append(buf[start:c])
+                    self.keys.append(self.first + len(self.parts))
+                    start = c
+                if n > start:
+                    self.parts.append(buf[start:n])
+                while len(self.keys) > 8:  # keep only the last few seconds
+                    drop = self.keys[1] - self.first
+                    del self.parts[:drop]
+                    self.first += drop
+                    self.keys.pop(0)
+                self.cv.notify_all()
+            buf = buf[n:]
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+
+    def stream(self):
+        with self.cv:
+            self.cv.wait_for(lambda: self.keys or self.closed, 10)
+            if not self.keys:
+                return
+            at = self.keys[-1]
+        self.joined = time.time()
+        while True:
+            with self.cv:
+                self.cv.wait_for(lambda: self.closed or self.first + len(self.parts) > at, 10)
+                if self.first + len(self.parts) <= at:
+                    return
+                if at < self.first:  # the TV fell behind: jump to live
+                    at = self.keys[-1]
+                part = self.parts[at - self.first]
+                at += 1
+            yield part
+
+    def lag(self, pos):
+        """Seconds between the Mac and the TV, allowing for the sped-up start."""
+        d, k = self.FAST_FOR, self.SPEED
+        joined = self.joined - self.began
+        out = (joined * k if joined < d else joined - d * (1 - k)) + pos
+        shown = out / k if out < d * k else out + d * (1 - k)
+        return max(0, time.time() - self.began - shown)
+
+    def close(self):
+        self.p.kill()
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        self.p.wait()
+
+
+def share_server(ip, tv_ip, share):
+    url_path = f"/{secrets.token_hex(8)}.ts"
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_HEAD(self):
+            self.do_GET(False)
+
+        def do_GET(self, body=True):
+            self.close_connection = True
+            if self.client_address[0] != tv_ip or self.path != url_path:
+                return self.send_error(403)
+            self.send_response(200)
+            for k, v in (("Content-Type", "video/mpeg"), ("Accept-Ranges", "none"), ("Connection", "close"),
+                         ("transferMode.dlna.org", "Streaming"), ("contentFeatures.dlna.org", SHARE)):
+                self.send_header(k, v)
+            self.end_headers()
+            if body:
+                try:
+                    for part in share.stream():
+                        self.wfile.write(part)
+                except OSError:
+                    pass
+
+    class S(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, *a):
+            pass
+
+    s = S((ip, 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://{ip}:{s.server_port}{url_path}"
+
+
+SUB_EXT = (".srt", ".vtt", ".ass", ".ssa")
+SUB_TEXT = ("subrip", "ass", "ssa", "mov_text", "webvtt", "text")
+LANGS = {"fa": "Persian", "fas": "Persian", "per": "Persian", "farsi": "Persian", "persian": "Persian", "en": "English", "eng": "English",
+         "english": "English", "tr": "Turkish", "tur": "Turkish", "ar": "Arabic", "ara": "Arabic", "de": "German", "ger": "German", "deu": "German",
+         "fr": "French", "fre": "French", "fra": "French", "es": "Spanish", "spa": "Spanish"}
+
+
+def find_subs(path, streams):
+    """Subtitle files next to the video, then the text subtitles inside it."""
+    folder, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0].lower()
+    out = []
+    for d in [folder] + [os.path.join(folder, n) for n in ("Subs", "subs", "Subtitles", "subtitles")]:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            base, ext = os.path.splitext(n)
+            f = os.path.join(d, n)
+            if ext.lower() in SUB_EXT and not n.startswith(".") and (d != folder or base.lower().startswith(stem)) \
+                    and not any(os.path.samefile(f, o["file"]) for o in out):
+                tag = base[len(stem):] if base.lower().startswith(stem) else base
+                lang = next((LANGS[w] for w in re.split(r"[^a-z]+", tag.lower()) if w in LANGS), "")
+                out.append({"file": f, "lang": lang, "label": f"{lang or 'File'}: {n}"})
+    for st in streams:
+        if st.get("codec_type") == "subtitle" and st.get("codec_name") in SUB_TEXT:
+            t = st.get("tags") or {}
+            lang = LANGS.get(str(t.get("language", "")).lower(), t.get("language") or "")
+            out.append({"index": int(st["index"]), "lang": lang, "label": " ".join(x for x in ("Inside the video:", lang or "unknown", t.get("title", "")) if x)})
+    return out
+
+
+def decode(raw):
+    """Old Persian subtitle files are often Windows-1256 instead of UTF-8."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        t = raw.decode("cp1256", "replace")
+        letters = [c for c in t if c.isalpha()]
+        arabic = sum("\u0600" <= c <= "\u06ff" for c in letters)
+        return t if arabic > len(letters) * 0.3 else raw.decode("cp1252", "replace")
+
+
+CUE = re.compile(r"(?:(\d+):)?(\d\d):(\d\d)[,.](\d{3})\s*-->\s*(?:(\d+):)?(\d\d):(\d\d)[,.](\d{3})")
+
+
+def shift_srt(text, by):
+    """Return the subtitles as .srt with every cue moved `by` seconds earlier."""
+    cues, cur = [], None
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = CUE.search(line)
+        if m:
+            g = [int(x or 0) for x in m.groups()]
+            t = [g[i] * 3600 + g[i + 1] * 60 + g[i + 2] + g[i + 3] / 1000 - by for i in (0, 4)]
+            cur = (t[0], t[1], [])
+            cues.append(cur)
+        elif not line.strip():
+            cur = None
+        elif cur:
+            cur[2].append(line)
+
+    def ts(x):
+        ms = round(max(0, x) * 1000)
+        return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+    keep = [c for c in cues if c[1] > 0 and c[2]]
+    return "".join(f"{i}\r\n{ts(a)} --> {ts(b)}\r\n" + "\r\n".join(t) + "\r\n\r\n" for i, (a, b, t) in enumerate(keep, 1))
+
+
+def keyframe(path, t):
+    """Copied video can only start on a keyframe: find the one the stream will really start on."""
+    if t <= 0:
+        return 0
+    r = subprocess.run([tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{t}%+#1",
+                        "-show_entries", "packet=pts_time", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=20)
+    m = re.search(r"\d+(?:\.\d+)?", r.stdout)
+    return float(m[0]) if m else t
+
+
+class Player:
+    def __init__(self, tv):
+        self.tv, self.lock = tv, threading.RLock()
+        self.job, self.proc, self.srv = 0, None, None
+        self.phase, self.title, self.note = "idle", "", ""
+        self.share = None
+        self.last_state, self.jumped, self.seek_no = "", 0, 0
+        self.live, self.offset, self.total = None, 0, 0  # live: function(start) -> ffmpeg command
+        self.path, self.subs, self.sub, self.sub_srv = "", [], None, None
+        self.sending = threading.Lock()
+
+    def soap(self, act, args="", timeout=6):
+        svc = "urn:schemas-upnp-org:service:AVTransport:1"
+        body = ('<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                f'<u:{act} xmlns:u="{svc}"><InstanceID>0</InstanceID>{args}</u:{act}></s:Body></s:Envelope>')
+        req = urllib.request.Request(f"http://{self.tv.ip}:9197/upnp/control/AVTransport1", body.encode(),
+                                     {"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{svc}#{act}"'})
+        try:
+            with direct.open(req, timeout=timeout) as r:
+                return r.read().decode(errors="replace")
+        except Exception as e:
+            detail = e.read().decode(errors="replace") if hasattr(e, "read") else ""
+            log("TV refused", act, repr(e), re.findall(r"<error(?:Code|Description)>([^<]*)", detail))
+            raise MediaError(f"The TV did not accept '{act}'. If it shows a popup, press Allow.")
+
+    def set(self, job, phase, note=""):
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            self.phase, self.note = phase, note
+
+    def cancel(self):
+        with self.lock:
+            self.job += 1
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+            self.proc = None
+            if self.share:
+                self.share.close()
+                self.share = None
+            self.close_srv()
+            self.live, self.offset, self.total = None, 0, 0
+            self.path, self.subs, self.sub = "", [], None
+            self.phase, self.note, self.title = "idle", "", ""
+            return self.job
+
+    def close_srv(self):
+        for srv in (self.srv, self.sub_srv):
+            if srv:
+                threading.Thread(target=srv.shutdown, daemon=True).start()
+                srv.server_close()
+        self.srv = self.sub_srv = None
+
+    def start_share(self, audio=True):
+        job = self.cancel()
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            sh = self.share = Share(audio)
+            self.phase, self.title, self.note = "loading", "Mac screen", "Starting the screen share"
+        threading.Thread(target=self.run_share, args=(job, sh), daemon=True).start()
+        return sh.id
+
+    def run_share(self, job, sh):
+        try:
+            with sh.cv:
+                if not sh.cv.wait_for(lambda: sh.keys or sh.closed, 30) or not sh.keys:
+                    raise MediaError("No picture arrived from the browser.")
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((self.tv.ip, 9))
+            ip = s.getsockname()[0]
+            s.close()
+            srv, url = share_server(ip, self.tv.ip, sh)
+            self.send(job, srv, url, "video/mpeg", SHARE, "")
+            while job == self.job:
+                time.sleep(1)
+                if time.time() - sh.last > 12:  # the page was closed
+                    log("share ended: no data from the page")
+                    return self.control("stop")
+        except Exception as e:
+            with self.lock:
+                if job == self.job:
+                    self.cancel()
+                    self.phase, self.title, self.note = "error", "Mac screen", str(e) if isinstance(e, MediaError) else "Screen sharing failed."
+
+    def chunk(self, sid, data):
+        sh = self.share
+        if not sh or sh.id != sid:
+            raise MediaError("Screen sharing has stopped.")
+        sh.write(data)
+
+    def play(self, src):
+        src = src.strip().strip("'\"")
+        web = re.match(r"https?://\S+$", src)
+        if not web:
+            src = os.path.expanduser(src)
+            if not os.path.isfile(src):
+                raise MediaError("Not a web link or a file on this Mac.")
+        job = self.cancel()
+        with self.lock:
+            self.phase, self.title = "preparing", src if web else os.path.basename(src)
+        threading.Thread(target=self.run, args=(job, src, bool(web)), daemon=True).start()
+
+    def run(self, job, src, web):
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            for old in glob.glob(CACHE + "/tv-*"):  # only this app's earlier copies
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+            path = self.download(job, src) if web else src
+            self.cast(job, self.prepare(job, path))
+        except Exception as e:
+            with self.lock:
+                if job == self.job:
+                    self.phase = "error"
+                    self.note = str(e) if isinstance(e, MediaError) else f"Could not play this video ({type(e).__name__})."
+
+    def spawn(self, job, cmd, online):
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            p = self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                             text=True, errors="replace")
+        tail = []
+        for line in p.stdout:
+            tail = (tail + [line.strip()])[-8:]
+            online(line.strip())
+        return p.wait(), tail
+
+    def download(self, job, url):
+        self.set(job, "downloading", "Getting the video")
+        got = {}
+
+        def line(s):
+            if s.startswith("TITLE "):
+                with self.lock:
+                    if job == self.job:
+                        self.title = s[6:]
+            elif s.startswith("FILE "):
+                got["f"] = s[5:]
+            elif s.startswith("PCT "):
+                self.set(job, "downloading", "Downloading " + s[4:].strip())
+
+        code, tail = self.spawn(job, [
+            tool("yt-dlp"), "--ignore-config", "--no-playlist", "--newline", "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
+            "-f", "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/bv*[height<=1080]+ba/b", "--merge-output-format", "mp4",
+            "--progress", "--progress-template", "download:PCT %(progress._percent_str)s",
+            "--print", "before_dl:TITLE %(title)s", "--print", "after_move:FILE %(filepath)s", "--no-simulate",
+            "-o", f"{CACHE}/tv-{job}-%(id).40s.%(ext)s", "--", url], line)
+        if code or not os.path.isfile(got.get("f", "")):
+            err = next((t for t in reversed(tail) if "ERROR" in t), "no video found")
+            if "not a bot" in err:
+                raise MediaError("YouTube is blocking downloads from this connection and wants a signed-in account. Other links and Mac files still work.")
+            raise MediaError("Download failed: " + err.replace("ERROR: ", "")[:200])
+        return got["f"]
+
+    def prepare(self, job, path):
+        r = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title",
+                            "-of", "json", path], capture_output=True, text=True, timeout=30)
+        info = json.loads(r.stdout or "{}")
+        st = info.get("streams", [])
+        v = next((s for s in st if s.get("codec_type") == "video"), None)
+        a = next((s for s in st if s.get("codec_type") == "audio"), None)
+        if not v:
+            raise MediaError("This file has no video in it.")
+        vc, fmt = v.get("codec_name"), info.get("format", {}).get("format_name", "")
+        vok = vc == "hevc" or (vc == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p"))
+        aok = not a or a.get("codec_name") in ("aac", "ac3", "eac3", "mp3")
+        direct_ok = vok and aok and ("mp4" in fmt or "matroska" in fmt)
+
+        def cmd(start):
+            return [tool("ffmpeg"), "-v", "error", *(["-noaccurate_seek", "-ss", f"{start:.3f}"] if start else []), "-i", path,
+                    "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                    *(["-c:v", "copy"] if vok else ["-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p", "-g", "50"]),
+                    *(["-c:a", "copy"] if a and aok else ["-c:a", "ac3", "-b:a", "640k" if a and a.get("channels", 2) > 2 else "256k",
+                                                             "-ac", "6" if a and a.get("channels", 2) >= 6 else "2"]),
+                    "-f", "mpegts", "pipe:1"]
+
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            self.live, self.total = None if direct_ok else cmd, int(float(info.get("format", {}).get("duration") or 0))
+            self.path, self.subs = path, find_subs(path, st)
+            # Start with a Persian subtitle, or any subtitle file next to the video.
+            self.sub = next((x for x in self.subs if x["lang"] == "Persian"), next((x for x in self.subs if "file" in x), None))
+        return path
+
+    def sub_text(self, job, path, sub):
+        os.makedirs(CACHE, exist_ok=True)
+        src = sub.get("file") or path
+        if src.lower().endswith((".srt", ".vtt")):
+            with open(src, "rb") as f:
+                return decode(f.read(20_000_000))
+        st = os.stat(src)
+        out = f"{CACHE}/sub-{hashlib.sha256(repr((src, st.st_size, st.st_mtime, sub.get('index'))).encode()).hexdigest()[:24]}.srt"
+        if not os.path.exists(out):
+            self.set(job, "loading", "Reading the subtitles")
+            tmp = f"{CACHE}/tv-{job}-sub.srt"
+            code, tail = self.spawn(job, [tool("ffmpeg"), "-v", "error", "-y", "-i", src, "-map", f"0:{sub.get('index', 0)}", "-f", "srt", tmp], lambda x: None)
+            if code:
+                raise MediaError("Could not read these subtitles.")
+            os.replace(tmp, out)
+        with open(out, "rb") as f:
+            return decode(f.read())
+
+    def recast(self, at):
+        """Send the same video again from `at` seconds, with the chosen subtitles."""
+        with self.lock:
+            if not self.path or self.phase not in ("casting", "loading"):
+                raise MediaError("Play a video first.")
+            self.job += 1
+            job, path = self.job, self.path
+            self.phase, self.note, self.offset = "loading", "Sending to the TV", at
+
+        def go():
+            try:
+                self.cast(job, path, at)
+            except Exception as e:
+                log("recast", repr(e))
+                with self.lock:
+                    if job == self.job:
+                        self.phase, self.note = "error", str(e) if isinstance(e, MediaError) else "Could not continue this video."
+
+        threading.Thread(target=go, daemon=True).start()
+
+    def subtitle(self, which):
+        """which: a number in the list, a file path, or None for off."""
+        st = self.status()
+        with self.lock:
+            if isinstance(which, str):
+                if not which.lower().endswith(SUB_EXT):
+                    raise MediaError("Choose an .srt, .vtt, .ass or .ssa file.")
+                self.subs.append({"file": which, "lang": "", "label": "File: " + os.path.basename(which)})
+                which = len(self.subs) - 1
+            if which is not None and not 0 <= which < len(self.subs):
+                raise ValueError("bad subtitle")
+            self.sub = None if which is None else self.subs[which]
+        self.recast(max(0, st.get("pos", self.offset)))
+
+    def cast(self, job, path, at=0):
+        self.set(job, "loading", "Sending to the TV")
+        live, sub, base, caption, sub_srv = self.live, self.sub, at, "", None
+        with open(path, "rb") as f:
+            mkv = f.read(4) == b"\x1aE\xdf\xa3"
+        ctype = "video/x-matroska" if mkv else "video/mp4"
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((self.tv.ip, 9))
+        ip = s.getsockname()[0]
+        s.close()
+        if live and at:
+            base = keyframe(path, at)
+        if sub:
+            f = f"{CACHE}/tv-{job}-caption.srt"
+            text = shift_srt(self.sub_text(job, path, sub), base if live else 0)
+            with open(f, "w", encoding="utf-8-sig", newline="") as o:
+                o.write(text)
+            sub_srv, caption = file_server(ip, self.tv.ip, f, "smi/caption")
+        if live:
+            left = max(0, self.total - int(base))
+            ctype, flags = "video/mpeg", LIVE
+            size = f' duration="{left // 3600}:{left // 60 % 60:02}:{left % 60:02}.000"' if left > 0 else ""
+            srv, url = live_server(ip, self.tv.ip, lambda start: live(base + start + 0.001 if base else start), left,
+                                   lambda start: self.started(base + start), caption)
+        else:
+            flags, size = "DLNA.ORG_OP=01;DLNA.ORG_CI=0", f' size="{os.path.getsize(path)}"'
+            srv, url = file_server(ip, self.tv.ip, path, ctype, caption)
+        self.send(job, srv, url, ctype, flags, size, caption, sub_srv)
+        if at and not live:
+            self.control("seek", at)
+
+    def send(self, *a):
+        with self.sending:  # one at a time, so an older request cannot overtake a newer one
+            self.send_now(*a)
+
+    def send_now(self, job, srv, url, ctype, flags, size, caption="", sub_srv=None):
+        with self.lock:
+            if job != self.job:
+                for x in filter(None, (srv, sub_srv)):
+                    x.shutdown()
+                    x.server_close()
+                return
+            self.close_srv()
+            self.srv, self.sub_srv, title = srv, sub_srv, self.title
+        self.halt()
+        cap = "".join(f'<sec:{t} sec:type="srt">{caption}</sec:{t}>' for t in ("CaptionInfo", "CaptionInfoEx")) if caption else ""
+        didl = ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+                'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="1" parentID="0" restricted="1">'
+                f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class>'
+                f'<res protocolInfo="http-get:*:{ctype}:{flags}"{size}>{url}</res>{cap}</item></DIDL-Lite>')
+        for attempt in range(4):
+            try:
+                self.soap("SetAVTransportURI", f"<CurrentURI>{url}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>", 40)
+                break
+            except MediaError:  # the TV may still be closing the previous video
+                if attempt == 3:
+                    raise
+                time.sleep(1.5)
+                self.set(job, "loading", "Sending to the TV")
+        self.set(job, "loading", "Starting on the TV")
+        end = time.time() + 12
+        while True:
+            try:
+                self.soap("Play", "<Speed>1</Speed>", 20)
+                break
+            except MediaError:  # "Transition not available": it is still switching videos
+                if time.time() > end:
+                    raise
+                time.sleep(0.7)
+                self.set(job, "loading", "Starting on the TV")
+        self.set(job, "casting")
+
+    def halt(self):
+        """Close the video that is on the TV now and wait until it is gone."""
+        def state():
+            m = re.search(r"<CurrentTransportState>([^<]*)", self.soap("GetTransportInfo", timeout=3))
+            return m[1] if m else ""
+        try:
+            if state() in ("STOPPED", "NO_MEDIA_PRESENT"):
+                return
+            self.soap("Stop")
+            end = time.time() + 5
+            while time.time() < end and state() not in ("STOPPED", "NO_MEDIA_PRESENT"):
+                time.sleep(0.2)
+        except MediaError:
+            pass
+
+    def started(self, start):
+        self.jumped = time.time()
+        self.offset = start  # the TV counts from 0 again after each jump
+
+    def control(self, cmd, value=None):
+        log("control", cmd, "" if value is None else value, "phase", self.phase)
+        if cmd == "pause":
+            self.soap("Pause")
+        elif cmd == "resume":
+            self.soap("Play", "<Speed>1</Speed>")
+        elif cmd == "seek":
+            if self.phase != "casting":
+                raise MediaError("The video is still loading.")
+            t = int(value)
+            if self.total:
+                t = min(t, max(0, self.total - 10))
+            if self.live and self.sub:  # the subtitles have to be shifted to match the new start
+                return self.recast(t)
+            target = f"<Unit>REL_TIME</Unit><Target>{t // 3600}:{t // 60 % 60:02}:{t % 60:02}</Target>"
+            with self.lock:
+                self.seek_no += 1
+                mine, job = self.seek_no, self.job
+            end = time.time() + 12
+            while mine == self.seek_no and job == self.job:  # a newer jump or Stop replaces this one
+                try:
+                    self.soap("Seek", target, 12)
+                    return
+                except MediaError:  # refused while the previous jump is still loading
+                    if time.time() > end:
+                        raise
+                    time.sleep(0.6)
+        elif cmd == "stop":
+            casting, job = self.phase in ("casting", "loading"), self.job
+            try:
+                if casting:
+                    self.soap("Stop")
+            finally:
+                with self.lock:
+                    if job == self.job:  # do not cancel something started meanwhile
+                        self.cancel()
+
+    def status(self):
+        sh = self.share
+        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh),
+               "subs": [x["label"] for x in self.subs], "sub": next((i for i, x in enumerate(self.subs) if x is self.sub), -1)}
+        if self.phase == "casting":
+            try:
+                st = re.search(r"<CurrentTransportState>([^<]*)", self.soap("GetTransportInfo", timeout=3))
+                p = self.soap("GetPositionInfo", timeout=3)
+                g = lambda k: secs((re.search(f"<{k}>([^<]*)", p) or [None, ""])[1])
+                state, pos, dur = st[1] if st else "", g("RelTime"), g("TrackDuration")
+                if self.live:
+                    # While loading, the TV reports the absolute time; afterwards it counts from the jump.
+                    dur = self.total
+                    fresh = time.time() - self.jumped < 5 and pos >= self.offset > 0
+                    pos = self.offset if state == "TRANSITIONING" or fresh else self.offset + pos
+                if state != self.last_state:
+                    log("TV state", state, "at", int(pos), "of", int(dur))
+                    self.last_state = state
+                if sh and state == "PLAYING" and pos and sh.joined:
+                    out["delay"] = round(sh.lag(pos), 1)
+                out.update(state=state, pos=int(min(pos, dur) if dur else pos), dur=int(dur))
+            except MediaError:
+                out["state"] = "UNKNOWN"
+        return out
+
+
+def locate(name, size, modified):
+    """Find a file dropped on the page. Browsers give its name, size and date, but not its folder."""
+    nfc = lambda s: unicodedata.normalize("NFC", s)
+    name = nfc(os.path.basename(name))
+    if not name:
+        raise MediaError("That is not a video file.")
+
+    def same(p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return False
+        return nfc(os.path.basename(p)) == name and os.path.isfile(p) and st.st_size == size and abs(st.st_mtime - modified / 1000) < 2
+
+    q = name.replace("\\", "\\\\").replace('"', '\\"').replace("*", "\\*")
+    try:
+        out = subprocess.run(["/usr/bin/mdfind", "-0", f'kMDItemFSName == "{q}"'], capture_output=True, timeout=6).stdout
+    except subprocess.TimeoutExpired:
+        out = b""
+    for p in out.decode(errors="replace").split("\0"):
+        if p and same(p):
+            return p
+    end = time.time() + 8  # not in Spotlight: look in the usual places
+    for root in [os.path.expanduser("~/" + d) for d in ("Downloads", "Movies", "Desktop", "Documents")] + ["/Volumes"]:
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.ismount(os.path.join(folder, d)) or root == "/Volumes" and folder == root]
+            for f in files:
+                if nfc(f) == name and same(os.path.join(folder, f)):
+                    return os.path.join(folder, f)
+            if time.time() > end:
+                break
+    raise MediaError("Could not find that file on this Mac. Use 'Choose a file' instead.")
+
+
+VIEWER = """<!doctype html><meta charset="utf-8"><title>Mac screen</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#fff;font:34px sans-serif;overflow:hidden}video{width:100vw;height:100vh;object-fit:contain;position:fixed;left:0;top:0}
+#m{position:fixed;left:0;right:0;bottom:8vh;text-align:center;text-shadow:0 0 12px #000}</style>
+<video id="v" autoplay playsinline></video><div id="m">Ready. Share something from your Mac.</div>
+<script>
+var v=document.getElementById('v'),m=document.getElementById('m'),pc=null,cur=0;
+function off(){if(pc){pc.close();pc=null}v.srcObject=null;m.textContent='Ready. Share something from your Mac.'}
+function send(path,o){return fetch(path,{method:'POST',body:JSON.stringify(o)})}
+function sound(){if(v.srcObject){v.muted=false;v.play();m.textContent=''}}
+document.onkeydown=function(e){if(e.keyCode===13)sound()};document.onclick=sound;
+function start(o){off();cur=o.id;if(!window.RTCPeerConnection){m.textContent='This TV browser does not support Fast mode.';send('/answer',{id:o.id,error:'The TV browser does not support Fast mode.'});return}
+ pc=new RTCPeerConnection({sdpSemantics:'unified-plan'});var p=pc,s=new MediaStream();
+ p.ontrack=function(e){if(e.receiver&&'playoutDelayHint' in e.receiver)e.receiver.playoutDelayHint=0;s.addTrack(e.track);v.srcObject=s;v.muted=false;
+  var q=v.play();if(q)q.then(function(){m.textContent=''}).catch(function(x){if(x.name==='NotAllowedError'){v.muted=true;v.play();m.textContent='Press OK for sound'}})};
+ p.oniceconnectionstatechange=function(){if(p===pc&&p.iceConnectionState==='failed')off()};
+ p.setRemoteDescription({type:'offer',sdp:o.sdp}).then(function(){return p.createAnswer()}).then(function(a){return p.setLocalDescription(a)}).then(function(){
+  return new Promise(function(r){if(p.iceGatheringState==='complete')r();p.onicegatheringstatechange=function(){if(p.iceGatheringState==='complete')r()};setTimeout(r,1500)})
+ }).then(function(){return send('/answer',{id:o.id,sdp:p.localDescription.sdp})}).catch(function(e){send('/answer',{id:o.id,error:String(e)})})}
+function stats(){if(!pc||!pc.getStats)return Promise.resolve(null);return pc.getStats().then(function(r){var o={};r.forEach(function(x){if(x.type==='inbound-rtp'&&(x.kind||x.mediaType)==='video'){o.decoded=x.framesDecoded}
+ if(x.type==='track'&&x.kind==='video'){o.decoded=x.framesDecoded;o.dropped=x.framesDropped;o.w=x.frameWidth;if(x.jitterBufferEmittedCount)o.buffer=x.jitterBufferDelay/x.jitterBufferEmittedCount}});o.playing=!v.paused&&v.readyState>2;o.muted=v.muted;return o}).catch(function(){return null})}
+function poll(){stats().then(function(s){return send('/poll',{id:cur,stats:s})}).then(function(r){return r.json()}).then(function(o){if(!o.id){if(cur){cur=0;off()}}else if(o.id!==cur)start(o)}).catch(function(){}).then(function(){setTimeout(poll,1000)})}
+poll();
+</script>"""
+
+
+class Fast:
+    """Hands WebRTC messages between the dashboard and a page open in the TV's browser."""
+    PORT = 8766
+
+    def __init__(self, tv):
+        self.tv, self.seen, self.offer, self.answer, self.stats, self.n, self.srv, self.ip = tv, 0, None, None, None, 0, None, ""
+
+    def ready(self):
+        return time.time() - self.seen < 4
+
+    def serve(self):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((self.tv.ip, 9))
+            ip = s.getsockname()[0]
+            s.close()
+            if self.srv and ip == self.ip:
+                return
+            if self.srv:
+                threading.Thread(target=self.srv.shutdown, daemon=True).start()
+                self.srv.server_close()
+            me, allowed = self, {self.tv.ip, os.environ.get("TV_TEST_IP")}
+
+            class H(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, *a):
+                    pass
+
+                def out(self, code, body, kind):
+                    self.send_response(code)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    if self.client_address[0] not in allowed:
+                        self.close_connection = True
+                        return self.out(403, b"", "text/plain")
+                    self.out(*((200, VIEWER.encode(), "text/html; charset=utf-8") if self.path == "/" else (404, b"", "text/plain")))
+
+                def do_POST(self):
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if self.client_address[0] not in allowed or not 0 <= n < 200000:
+                        self.close_connection = True
+                        return self.out(403, b"", "text/plain")
+                    try:
+                        b = json.loads(self.rfile.read(n))
+                    except ValueError:
+                        return self.out(400, b"", "text/plain")
+                    me.seen = time.time()
+                    if self.path == "/answer":
+                        if b.get("sdp"):
+                            b["sdp"] = re.sub(r"\b[0-9a-f-]{36}\.local\b", self.client_address[0], str(b["sdp"]))
+                        me.answer = b
+                    elif b.get("stats"):
+                        me.stats = b["stats"]
+                    self.out(200, json.dumps(me.offer or {"id": 0}).encode(), "application/json")
+
+            class S(ThreadingHTTPServer):
+                daemon_threads = True
+
+                def handle_error(self, *a):
+                    pass
+
+            self.srv, self.ip = S((ip, self.PORT), H), ip
+            threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        except OSError as e:
+            self.srv = None
+            log("fast mode server", e)
+
+    def connect(self, sdp):
+        self.n += 1
+        mine = self.n
+        self.answer = self.stats = None
+        # Chrome hides local addresses behind random .local names, which the TV cannot look up.
+        self.offer = {"id": mine, "sdp": re.sub(r"\b[0-9a-f-]{36}\.local\b", self.ip, sdp)}
+        end = time.time() + 8
+        while time.time() < end and mine == self.n:
+            a = self.answer
+            if a and a.get("id") == mine:
+                if a.get("sdp"):
+                    return a["sdp"]
+                break
+            time.sleep(0.05)
+        self.offer = None
+        raise MediaError((self.answer or {}).get("error") or "The TV browser did not answer.")
+
+    def stop(self):
+        self.n += 1
+        self.offer = self.stats = None
+
+
+def choose(what="a video to play on the TV"):
+    """Mac file dialog. Returns a path, or '' when cancelled."""
+    r = subprocess.run(["osascript", "-e", "activate", "-e", f'POSIX path of (choose file with prompt "Choose {what}")'],
+                       capture_output=True, text=True)
+    return r.stdout.strip()

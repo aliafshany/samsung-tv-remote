@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TV Remote</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#161616);--pane:light-dark(#f1f1ef,#222221);--key:light-dark(#fff,#31312f);--press:light-dark(#e3e3df,#454542);--ink:light-dark(#161616,#f4f4f1);--dim:light-dark(#5c5c58,#aaaaa4);--ac:light-dark(#0b57d0,#8ab4ff);--on:light-dark(#fff,#0c1a33);--bad:light-dark(#b3261e,#ff9a8f);--line:light-dark(#d9d9d4,#3a3a37)}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:130px}
+header{display:flex;align-items:center;gap:12px;padding:14px max(20px,calc(50vw - 540px))}h1{font-size:22px;margin:0;line-height:1.1}#st{color:var(--dim);flex:1;font-size:15px}
+main{max-width:1120px;margin:auto;padding:6px 20px;display:grid;gap:28px;grid-template-columns:minmax(0,1fr) 350px;align-items:start}
+h2{font-size:18px;margin:0 0 12px}.col>section+section{margin-top:30px}p{margin:8px 0 0;color:var(--dim);font-size:14px}
+button{font:inherit;color:inherit;background:var(--key);border:1px solid var(--line);border-radius:12px;min-height:46px;padding:8px 14px;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button:hover{background:var(--press)}button:active{transform:scale(.97)}button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+.go{background:var(--ac);color:var(--on);border-color:transparent;font-weight:600}.go:hover{background:var(--ac);filter:brightness(1.1)}
+#ch{width:100%;min-height:150px;border:2px dashed var(--dim);border-radius:18px;background:var(--pane);display:grid;place-items:center;align-content:center;gap:6px;padding:18px;overflow-wrap:anywhere}#ch:hover{border-color:var(--ac)}#ch svg{width:36px;height:36px;color:var(--ac)}#ch b{font-size:19px}#ch span{color:var(--dim);font-size:14px}
+form{display:flex;gap:8px;margin-top:12px}input[type=text]{flex:1;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--dim);border-radius:12px;padding:10px 14px;min-height:46px}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.three[inert]{opacity:.45}.three button{display:grid;justify-items:center;gap:6px;padding:14px 8px}
+#rem{background:var(--pane);border-radius:30px;padding:22px;display:grid;gap:16px;position:sticky;top:12px}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,74px);width:266px;margin:auto;background:var(--key);border:1px solid var(--line);border-radius:50%;overflow:hidden;padding:18px}.dpad button{border:0;background:none;display:grid;place-items:center;border-radius:18px}.dpad button:hover{background:var(--press)}.dpad .ok{background:var(--ac);color:var(--on);border-radius:50%;width:74px;height:74px;font-weight:700;margin:auto}.dpad .ok:hover{background:var(--ac)}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 0 auto}.ic{display:flex;gap:8px;align-items:center;justify-content:center}
+.vol{display:flex;gap:8px;align-items:center}.vol input{flex:1}.vol output{width:2.2em;text-align:end;font-variant-numeric:tabular-nums}.vol button{padding:8px 13px}input[type=range]{accent-color:var(--ac);min-height:30px;width:100%}
+.seg{display:flex;background:var(--pane);border-radius:12px;padding:4px;margin-bottom:10px}.seg button{flex:1;background:none;border:0;min-height:38px}.seg [aria-pressed=true]{background:var(--key);font-weight:600}
+#pad{height:200px;border-radius:18px;background:var(--pane);display:grid;place-items:center;color:var(--dim);text-align:center;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;padding:20px;font-size:14px}
+#fl{display:flex;gap:10px;align-items:center;margin-top:14px;min-height:30px}#fa{width:20px;height:20px;accent-color:var(--ac);flex:none}details{border-top:1px solid var(--line);margin-top:26px}details:last-of-type{border-bottom:1px solid var(--line)}details+details{margin-top:0}summary{cursor:pointer;padding:14px 2px;font-weight:600}details>div{padding-bottom:18px}
+#pw{color:var(--bad)}#dot{width:11px;height:11px;border-radius:50%;background:var(--dim)}#dot.on{background:#2fa35a}
+#now{position:fixed;inset:auto 0 0;background:var(--pane);border-top:1px solid var(--line);padding:12px max(20px,calc(50vw - 540px));display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 20px;align-items:center}#ti{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#no{color:var(--dim);font-size:14px}#now .row{flex-wrap:nowrap}#sk{grid-column:1/-1;display:flex;gap:14px;align-items:center}#tm{font-variant-numeric:tabular-nums;font-size:14px;white-space:nowrap}
+#msg{position:fixed;left:50%;translate:-50%;top:14px;background:var(--bad);color:light-dark(#fff,#2a0703);border-radius:12px;padding:12px 18px;max-width:min(600px,92vw);z-index:3}#msg:empty{display:none}
+#drop{position:fixed;inset:0;background:color-mix(in srgb,var(--bg) 88%,transparent);display:grid;place-items:center;font-size:26px;font-weight:600;pointer-events:none;z-index:2}#drop div{border:3px dashed var(--ac);border-radius:22px;padding:70px 80px}
+code{font:600 17px ui-monospace,monospace;color:var(--ink);user-select:all}[hidden],.guest .mac{display:none!important}.guest #pw{order:3}select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;max-width:100%;min-width:0}#sb{grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap}#gl{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}#gl li{display:flex;justify-content:space-between;align-items:center;gap:10px}
+@media(max-width:600px){header{flex-wrap:wrap}header button{flex:1 0 auto}#st{flex:1 0 60%}#dot{flex:none}}@media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}#rem{order:-1;position:static}#now{grid-template-columns:minmax(0,1fr)}#now .row{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){button:active{transform:none}}
+</style>
+<header><span id="dot"></span><h1>Samsung TV</h1><span id="st">Checking</span><button id="re">Reconnect</button><button id="wk">Turn on</button><button id="pw" class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 7a8 8 0 1 0 11 0"/></svg>Power off</button></header>
+<main><div class="col">
+<section><h2>Play a video</h2><button id="ch" class="mac"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 3h8v10H4z"/></svg><b id="cht">Drop a video here</b><span>or click to choose one from this Mac</span></button>
+<form id="fp"><input type="text" id="src" placeholder="Paste a video link" aria-label="Video link or file path"><button class="go">Play</button></form></section>
+<section class="mac"><h2>Show my Mac</h2><div id="kinds" class="three"><button data-s="browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 9h18M9 5v4"/></svg>Browser tab</button><button data-s="window"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v10H4zM8 4h13v10"/></svg>Window</button><button data-s="monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg>Whole screen</button></div><button id="shr" class="go" style="width:100%" hidden>Stop sharing</button>
+<label id="fl"><input type="checkbox" id="fa" checked> Fast mode: almost no delay, uses the TV's browser</label>
+<p id="sf">Browser tab is best for video: the sound plays on the TV only.</p></section>
+<section><h2>Type on the TV <span id="im"></span></h2><form id="ft" style="margin:0"><input type="text" id="t" dir="auto" autocomplete="off" placeholder="Open a search box on the TV, then type here" aria-label="Text for the TV"><button>Enter</button></form>
+<form id="fu"><input type="text" id="u" placeholder="Open a website, e.g. google.com" aria-label="Website"><button id="ub">Open</button></form></section>
+<details><summary>Touchpad</summary><div><div class="seg"><button id="mM" aria-pressed="false">Mouse</button><button id="mS" aria-pressed="true">Swipe</button></div><div id="pad"><span id="hint"></span></div><div class="row" style="margin-top:10px"><button id="lc">Click</button></div></div></details>
+<details><summary>Picture, sound and channels</summary><div class="row"><button data-k="KEY_PMODE">Picture mode</button><button data-k="KEY_PICTURE_SIZE">Picture size</button><button data-k="KEY_SMODE">Sound mode</button><button data-k="KEY_CAPTION">Subtitles</button><button data-k="KEY_SLEEP">Sleep timer</button><button data-k="KEY_ESAVING">Energy saving</button><button data-k="KEY_TOOLS">Tools</button><button data-k="KEY_CHUP">Channel up</button><button data-k="KEY_CHDOWN">Channel down</button><button data-k="KEY_REWIND">Rewind</button><button data-k="KEY_PLAY">Play</button><button data-k="KEY_PAUSE">Pause</button><button data-k="KEY_FF">Forward</button></div></details>
+<details class="mac" id="gd"><summary>Phones and other computers</summary><div><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="go"> Let others on this Wi-Fi control the TV</label>
+<div id="gi" hidden><p>They open <code id="ga"></code> and enter PIN <code id="gp"></code></p><ul id="gl"></ul><div class="row" style="margin-top:10px"><button id="gn">New PIN, sign everyone out</button></div></div></div></details>
+</div>
+<aside id="rem" aria-label="Remote"><div class="dpad"><i></i><button data-k="KEY_UP" data-r aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button><i></i><button data-k="KEY_LEFT" data-r aria-label="Left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><button class="ok" data-k="KEY_ENTER">OK</button><button data-k="KEY_RIGHT" data-r aria-label="Right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><i></i><button data-k="KEY_DOWN" data-r aria-label="Down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><i></i></div>
+<div class="row"><button class="ic" data-k="KEY_RETURN"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6L4 11l5 5M4 11h10a6 6 0 0 1 0 12"/></svg>Back</button><button class="ic" data-k="KEY_HOME"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Home</button></div>
+<div class="vol"><button data-k="KEY_MUTE" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/></svg></button><input type="range" id="v" min="0" max="100" aria-label="Volume"><output id="vv"></output></div>
+<div class="row"><button data-k="KEY_VOLDOWN" data-r>Volume down</button><button data-k="KEY_VOLUP" data-r>Volume up</button></div>
+<div class="row"><button data-k="KEY_SOURCE">Source</button><button data-k="KEY_MENU">Settings</button><button data-k="KEY_EXIT">Exit</button></div>
+<div class="row"><button data-a="3201907018807">Netflix</button><button id="br">Browser</button></div>
+<p class="mac" style="margin:0;text-align:center">Your keyboard works too: arrows, Return, Esc for Back</p></aside></main>
+<div id="now" hidden><div><div id="ti" dir="auto"></div><div id="no"></div></div><div class="row"><button id="b30">Back 30 s</button><button id="pp" class="go">Pause</button><button id="f30">Forward 30 s</button><button id="sp">Stop</button></div><div id="sk"><input type="range" id="pos" min="0" max="1" value="0" aria-label="Position"><div id="tm"></div></div><div id="sb" hidden><label for="su">Subtitles</label><select id="su"></select><button id="sf2" class="mac">Choose a subtitle file</button></div></div>
+<div id="msg" role="status"></div><div id="drop" hidden><div>Drop to play on the TV</div></div>
+<script>
+const $=i=>document.getElementById(i);let mt;function say(t){clearTimeout(mt);$('msg').textContent=t;if(t)mt=setTimeout(()=>$('msg').textContent='',7000)}
+async function api(p,b){try{const r=await fetch('/api/'+p,{method:'POST',headers:{'Content-Type':'application/json','X-TV':'1'},body:JSON.stringify(b||{})});const j=await r.json();if(r.status===401)location.reload();if(!r.ok)throw Error(j.error);say('');return j}
+catch(e){say(e.message==='Failed to fetch'?'The remote app is not running on this Mac.':e.message);return null}}
+const key=k=>api('key',{key:k});
+document.querySelectorAll('[data-r]').forEach(b=>{let i,w;const off=()=>{clearTimeout(w);clearInterval(i)};b.onpointerdown=()=>{off();w=setTimeout(()=>{b.held=true;i=setInterval(()=>key(b.dataset.k),170)},420)};b.onpointerup=b.onpointerleave=b.onpointercancel=off});
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>b.held?(b.held=false):key(b.dataset.k).then(()=>/VOL|MUTE/.test(b.dataset.k)&&setTimeout(stat,400)));
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>api('app',{id:b.dataset.a}));
+$('pw').onclick=()=>key('KEY_POWER').then(()=>setTimeout(stat,2500));$('wk').onclick=()=>api('wake').then(()=>setTimeout(stat,6000));
+$('re').onclick=async()=>{$('st').textContent='Connecting…';await api('retry');stat()};$('lc').onclick=()=>mouse?api('click'):key('KEY_ENTER');
+let tb=false,tn=null;async function typed(){tn=$('t').value;if(tb)return;tb=true;while(tn!==null){const v=tn;tn=null;await api('text',{text:v})}tb=false}
+$('t').oninput=typed;$('ft').onsubmit=async e=>{e.preventDefault();while(tb)await new Promise(r=>setTimeout(r,30));if(await api('enter'))$('t').value=''};
+$('fp').onsubmit=async e=>{e.preventDefault();if($('src').value.trim()&&await api('play',{src:$('src').value})){$('src').value='';med()}};
+$('ch').onclick=async()=>{$('ch').disabled=true;await api('choose');$('ch').disabled=false;med()};
+let SH=null;
+const WK=`let last=null,W=1920,H=1080,run=true;onmessage=async({data})=>{if(data==='stop'){run=false;return}
+const c=new OffscreenCanvas(W,H),g=c.getContext('2d',{alpha:false,desynchronized:true}),w=data.out.getWriter(),r=data.in.getReader();
+(async()=>{while(run){const{value,done}=await r.read();if(done)break;last&&last.close();last=value}})();
+const t0=performance.now();let n=0;const tick=async()=>{if(!run){last&&last.close();try{await w.close()}catch{}close();return}
+if(last&&w.desiredSize>0){const vw=last.displayWidth,vh=last.displayHeight,k=Math.min(W/vw,H/vh),x=vw*k,y=vh*k;g.fillStyle='#000';g.fillRect(0,0,W,H);g.drawImage(last,(W-x)/2,(H-y)/2,x,y);
+w.write(new VideoFrame(c,{timestamp:Math.round((performance.now()-t0)*1000)})).catch(()=>{run=false})}
+n++;setTimeout(tick,Math.max(0,t0+n*1000/30-performance.now()))};tick()}`;
+function endShare(){const s=SH;SH=null;if(!s)return;try{s.rec&&s.rec.state!=='inactive'&&s.rec.stop()}catch{}s.wk&&s.wk.postMessage('stop');s.st.getTracks().forEach(t=>t.stop());s.pc&&s.pc.close();if(s.fast)api('fast');shui();med()}
+function shui(){$('kinds').hidden=$('fl').hidden=!!SH;$('shr').hidden=!SH;$('sf').textContent=SH?SH.info:'Browser tab is best for video: the sound plays on the TV only.'}
+$('shr').onclick=async()=>{const f=SH&&SH.fast;endShare();if(!f)await ctl('stop')};
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>share(b.dataset.s));
+async function share(kind){if(SH)return;
+ if(!window.MediaStreamTrackGenerator||!window.MediaStreamTrackProcessor){say('Screen sharing needs Google Chrome.');return}
+ let st;try{st=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:kind,frameRate:30,width:{max:1920},height:{max:1080}},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true},systemAudio:'include',selfBrowserSurface:'exclude',surfaceSwitching:'include'})}
+ catch(e){say(e.name==='NotAllowedError'?'Sharing was cancelled, or Chrome lacks Screen Recording permission in System Settings.':e.message);return}
+ const v=st.getVideoTracks()[0],sf=v.getSettings().displaySurface,at=st.getAudioTracks()[0],mu=at&&at.getSettings().suppressLocalAudioPlayback&&sf==='browser';
+ const info='Sharing '+({browser:'a tab',window:'a window',monitor:'the whole screen'}[sf]||'your screen')+(!at?', without sound':mu?', sound on the TV only':', sound also plays on the Mac');
+ if($('fa').checked){$('kinds').inert=true;$('sf').textContent='Opening the TV browser. This takes about 10 seconds.';const o=await api('fastopen'),d=o&&v.readyState==='live'&&await fastShare(st,v,info);$('kinds').inert=false;if(d)return;shui();if(v.readyState!=='live')return}
+ const mt=['video/webm;codecs=h264,opus','video/x-matroska;codecs=avc1,opus'].find(t=>MediaRecorder.isTypeSupported(t));
+ if(!mt){st.getTracks().forEach(t=>t.stop());say('This browser cannot record in the format the TV needs.');return}
+ const p=new MediaStreamTrackProcessor({track:v}),g=new MediaStreamTrackGenerator({kind:'video'}),wk=new Worker(URL.createObjectURL(new Blob([WK],{type:'text/javascript'})));
+ wk.postMessage({in:p.readable,out:g.writable},[p.readable,g.writable]);
+ const rec=new MediaRecorder(new MediaStream([g,...st.getAudioTracks()]),{mimeType:mt,videoBitsPerSecond:8e6,audioBitsPerSecond:192e3,videoKeyFrameIntervalDuration:1000});
+ const r=await api('share',{audio:!!at});if(!r){st.getTracks().forEach(t=>t.stop());wk.postMessage('stop');return}
+ const me=SH={st,wk,rec,on:true,info};let q=Promise.resolve(),bad=false;
+ rec.ondataavailable=e=>{if(!e.data.size||bad)return;q=q.then(async()=>{const a=await fetch('/api/share/'+r.id,{method:'POST',headers:{'X-TV':'1'},body:e.data});if(!a.ok)throw 0}).catch(()=>{bad=true;if(SH===me)endShare()})};
+ v.onended=()=>{if(SH===me){endShare();ctl('stop')}};rec.start(100);shui();med()}
+async function fastShare(st,v,info){const pc=new RTCPeerConnection();try{v.contentHint='motion';for(const t of st.getTracks())pc.addTrack(t,st);
+ const tr=pc.getTransceivers().find(t=>t.sender.track===v),cs=RTCRtpSender.getCapabilities('video').codecs,h=cs.filter(c=>/h264/i.test(c.mimeType));if(h.length)tr.setCodecPreferences([...h,...cs.filter(c=>!h.includes(c))]);
+ await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>{if(pc.iceGatheringState==='complete')r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,1500)});
+ const a=await api('fast',{sdp:pc.localDescription.sdp});if(!a)throw 0;await pc.setRemoteDescription({type:'answer',sdp:a.sdp});
+ await new Promise((r,x)=>{const c=()=>pc.connectionState==='connected'?r():pc.connectionState==='failed'&&x(0);pc.onconnectionstatechange=c;c();setTimeout(x,7000)});
+ const q=tr.sender.getParameters();if(q.encodings&&q.encodings[0]){q.encodings[0].maxBitrate=12e6;q.degradationPreference='maintain-resolution';await tr.sender.setParameters(q).catch(()=>{})}
+ const me=SH={st,pc,fast:true,on:true,info:info+'. Fast mode'};pc.onconnectionstatechange=()=>{if(SH===me&&['failed','closed'].includes(pc.connectionState)){endShare();say('Fast mode lost the TV browser.')}};
+ v.onended=()=>{if(SH===me)endShare()};shui();med();return true}catch(e){console.warn('fast mode',pc.connectionState,pc.iceConnectionState,e);pc.close();await api('fast');say('Fast mode did not connect, using the normal way.');return false}}
+let dn=0;const dz=v=>$('drop').hidden=!v,ok=e=>[...e.dataTransfer.types].some(t=>t==='Files'||t==='text/uri-list');
+addEventListener('dragenter',e=>{if(ok(e)){e.preventDefault();dn++;dz(true)}});addEventListener('dragleave',()=>{if(--dn<=0){dn=0;dz(false)}});
+addEventListener('dragover',e=>{if(ok(e)){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
+addEventListener('drop',async e=>{if(!ok(e))return;e.preventDefault();dn=0;dz(false);const f=e.dataTransfer.files[0],u=e.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(x=>/^https?:/.test(x));
+ if(f){$('cht').textContent='Finding '+f.name;await api('drop',{name:f.name,size:f.size,modified:f.lastModified});$('cht').textContent='Drop a video here'}else if(u)await api('play',{src:u});med()});
+let sk='';function subs(c){$('sb').hidden=!c||M.share;const k=JSON.stringify([M.subs,M.sub]);if(k===sk)return;sk=k;$('su').replaceChildren(new Option('Off',-1),...(M.subs||[]).map((l,i)=>new Option(l,i)));$('su').value=M.sub}
+$('su').onchange=()=>api('sub',{i:+$('su').value}).then(()=>{sk='';med()});$('sf2').onclick=()=>api('subfile').then(med);
+let G={};function gst(g){if(!g)return;G=g;$('go').checked=g.on;$('gi').hidden=!g.on;$('ga').textContent=g.url||'(the TV is not reachable)';$('gp').textContent=g.pin;
+ $('gl').replaceChildren(...g.devices.map(d=>{const l=document.createElement('li'),n=document.createElement('span'),b=document.createElement('button');n.textContent=d.name;n.dir='auto';b.textContent='Remove';b.onclick=()=>api('guests',{remove:d.id}).then(gst);l.append(n,b);return l}))}
+$('go').onchange=()=>api('guests',{on:$('go').checked}).then(gst);$('gn').onclick=()=>api('guests',{newPin:true}).then(gst);
+let M={},sd=false,ime=false;const tf=n=>(n>=3600?Math.floor(n/3600)+':':'')+String(Math.floor(n/60)%60).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+const ctl=(cmd,value)=>api('media',{cmd,value}).then(()=>setTimeout(med,300));
+async function med(){try{M=await(await fetch('/api/media')).json()}catch{return}
+ $('im').textContent=M.ime?'(text box open)':'';if(M.ime&&!ime){$('t').value=M.imeText||''}ime=M.ime;
+ const c=M.phase==='casting';subs(c);$('now').hidden=M.phase==='idle';$('ti').textContent=M.title;$('no').textContent=c?({PLAYING:'Playing',PAUSED_PLAYBACK:'Paused',TRANSITIONING:'Loading',STOPPED:'Finished',NO_MEDIA_PRESENT:'Finished'}[M.state]||'Waiting for the TV'):M.note;
+ $('sk').hidden=!c||!M.dur;for(const b of ['b30','pp','f30','pos'])$(b).disabled=c&&!['PLAYING','PAUSED_PLAYBACK'].includes(M.state);for(const b of ['b30','pp','f30'])$(b).hidden=!c||M.share;if(M.share&&c&&M.state==='PLAYING')$('no').textContent='Live on the TV'+(M.delay>0?', about '+Math.round(M.delay)+' s behind':'')+(SH?'. '+SH.info:'');if(SH&&SH.on&&!SH.fast&&!M.share)endShare();$('pp').textContent=M.state==='PAUSED_PLAYBACK'?'Resume':'Pause';$('sp').textContent=M.phase==='error'?'Close':'Stop';if(SH&&SH.fast){$('now').hidden=false;$('ti').textContent='Mac screen';$('no').textContent='Live on the TV. '+SH.info;return}
+ if(c&&M.dur&&!sd){$('pos').max=M.dur;$('pos').value=M.pos;$('tm').textContent=tf(M.pos)+' / '+tf(M.dur)}}
+setInterval(()=>(document.hidden&&!SH)||med(),1500);med();
+$('pos').oninput=()=>{sd=true;$('tm').textContent=tf(+$('pos').value)+' / '+tf(M.dur)};$('pos').onchange=async()=>{await ctl('seek',+$('pos').value);sd=false};
+$('pp').onclick=()=>ctl($('pp').textContent==='Resume'?'resume':'pause');$('sp').onclick=()=>SH?$('shr').onclick():ctl('stop');$('br').onclick=()=>api('browser');$('fa').checked=localStorage.fast!=='0';$('fa').onchange=()=>localStorage.fast=$('fa').checked?'1':'0';
+$('fu').onsubmit=async e=>{e.preventDefault();if(!$('u').value.trim())return;$('ub').disabled=true;$('ub').textContent='Opening';if(await api('url',{url:$('u').value}))$('u').value='';$('ub').disabled=false;$('ub').textContent='Open'};
+const skip=n=>{M.pos=Math.max(0,Math.min(M.dur-10,M.pos+n));ctl('seek',M.pos)};$('b30').onclick=()=>skip(-30);$('f30').onclick=()=>skip(30);
+let vd=false;$('v').oninput=()=>{vd=true;$('vv').textContent=$('v').value};$('v').onchange=async()=>{await api('volume',{value:+$('v').value});vd=false};
+async function stat(){try{const s=await(await fetch('/api/status')).json();gst(s.guests);$('dot').className=s.on?'on':'';$('st').textContent=s.on?(s.linked?'On, connected':'On'):'Off or not reachable';if(s.volume!=null&&!vd){$('v').value=s.volume;$('vv').textContent=s.volume}}catch{$('dot').className='';$('st').textContent='Remote app not running'}}
+stat();setInterval(()=>document.hidden||stat(),6000);
+let mouse=true;function mode(m){mouse=m;$('mM').setAttribute('aria-pressed',m);$('mS').setAttribute('aria-pressed',!m);$('hint').textContent=m?'Drag to move the pointer, tap to click. Works where the TV shows a pointer, such as its browser.':'Swipe to move through menus, tap for OK.'}
+$('mM').onclick=()=>mode(true);$('mS').onclick=()=>mode(false);mode(false);
+let d=null,ax=0,ay=0,busy=false;
+async function flush(){if(busy)return;busy=true;while(Math.abs(ax)>=1||Math.abs(ay)>=1){const x=Math.trunc(ax),y=Math.trunc(ay);ax-=x;ay-=y;if(!await api('move',{x,y})){ax=ay=0}}busy=false}
+const pad=$('pad');
+pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);d={x:e.clientX,y:e.clientY,n:0,t:Date.now()}};
+pad.onpointermove=e=>{if(!d)return;const x=e.clientX-d.x,y=e.clientY-d.y;d.n+=Math.abs(x)+Math.abs(y);
+ if(mouse){d.x=e.clientX;d.y=e.clientY;const g=1.6+Math.min(2.4,Math.hypot(x,y)/12);ax+=x*g;ay+=y*g;if(d.n>4)flush()}
+ else if(Math.max(Math.abs(x),Math.abs(y))>45){d.x=e.clientX;d.y=e.clientY;key(Math.abs(x)>Math.abs(y)?(x>0?'KEY_RIGHT':'KEY_LEFT'):(y>0?'KEY_DOWN':'KEY_UP'))}};
+pad.onpointerup=()=>{if(d&&d.n<=4&&Date.now()-d.t<500){ax=ay=0;mouse?api('click'):key('KEY_ENTER')}d=null};pad.onpointercancel=()=>d=null;
+const K={ArrowUp:'KEY_UP',ArrowDown:'KEY_DOWN',ArrowLeft:'KEY_LEFT',ArrowRight:'KEY_RIGHT',Enter:'KEY_ENTER',Escape:'KEY_RETURN',Backspace:'KEY_RETURN'};
+addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey||e.target.matches('input')||(e.key==='Enter'&&e.target.matches('button')))return;if(e.key.length===1&&(e.key!==' '||!e.target.matches('button'))){$('t').focus();return}if(K[e.key]){e.preventDefault();key(K[e.key])}});
+</script></html>
