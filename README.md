@@ -72,7 +72,7 @@ The channels that come with the app are in `channels.json`. To add your own, cre
 ]
 ```
 
-Each `id` must be unique. Add only streams you are allowed to watch. The channels belong to their broadcasters, and an address can change or stop working at any time. Guests see the whole list, including your own channels.
+Each `id` must be unique. Add only streams you are allowed to watch. The channels belong to their broadcasters, and an address can change or stop working at any time. Guests see the whole list, except channels marked `"private": true`.
 
 ## Known limits
 

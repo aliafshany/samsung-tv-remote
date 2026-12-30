@@ -550,11 +550,14 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "vazirmatn.woff2"), "rb") as f:
                 return self.reply(200, f.read(), "font/woff2")
         if self.path == "/api/channels":
-            return self.reply(200, [{k: c.get(k, "") for k in ("id", "name", "local", "group")} for c in channels()])
+            return self.reply(200, [{k: c.get(k, "") for k in ("id", "name", "local", "group")} for c in channels() if not (self.guest and c.get("private"))])
         if self.path == "/api/queue":
             return self.reply(200, [x["title"] for x in player.queue])
         if self.path == "/api/media":
-            return self.reply(200, {**player.status(), "ime": tv.ime, "imeText": tv.ime_text,
+            st = player.status()
+            if self.guest and st["channel"] and any(c.get("private") and c["name"] == st["title"] for c in channels()):
+                st["title"] = "Live TV"
+            return self.reply(200, {**st, "ime": tv.ime, "imeText": tv.ime_text,
                                     "fast": fast.ready(), "fastUrl": f"{fast.ip}:{fast.PORT}" if fast.srv else "", "stats": fast.stats})
         if self.path == "/api/status":
             if not self.guest:
@@ -703,6 +706,8 @@ class GuestHandler(Handler):
                 return self.reply(200, {"id": player.play_remote([f for f in (b.get("files") or [])[:500] if isinstance(f, dict)], me)})
             if self.path not in self.ALLOWED:
                 return self.reply(403, {"error": "Only the Mac can do that."})
+            if self.path == "/api/live" and any(c.get("private") and c["id"] == b.get("id") for c in channels()):
+                return self.reply(403, {"error": "That channel is not in the list."})
             if self.path == "/api/play":
                 public_link(str(b.get("src", "")))
             self.reply(200, {"ok": True, **(act(self.path, b) or {})})
