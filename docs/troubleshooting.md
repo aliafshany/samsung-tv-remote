@@ -16,6 +16,8 @@
 
 **YouTube links fail.** YouTube often refuses downloads. Open the video in Chrome and share that tab.
 
+**A guest sees "Your connection is not private".** This is expected when they share their screen. They choose **Advanced**, then **Proceed**. If the Mac gets a new address, the warning appears once more.
+
 **A phone cannot open the address.** It must be on the same Wi-Fi, not a guest network, and a VPN on the phone may block local addresses.
 
 The Mac app writes its log to `~/Library/Logs/TV Remote.log`.

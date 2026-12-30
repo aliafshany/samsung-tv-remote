@@ -28,9 +28,103 @@ def secs(t):
     return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0
 
 
+class Remote:
+    """A file on a guest's device. Their page sends the pieces that are asked for, while the video plays."""
+    BLOCK = 1 << 20
+
+    def __init__(self, name, size, owner):
+        self.id, self.name, self.size, self.owner = secrets.token_hex(8), os.path.basename(name) or "Video", size, owner
+        self.cv, self.have, self.want, self.closed, self.srv = threading.Condition(), {}, {}, False, None
+
+    def serve(self):
+        """An address on this Mac only, so ffmpeg can read the file too."""
+        self.srv, url = file_server("127.0.0.1", "127.0.0.1", self, "application/octet-stream")
+        return url
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.have.clear()
+            self.cv.notify_all()
+        if self.srv:
+            threading.Thread(target=self.srv.shutdown, daemon=True).start()
+            self.srv.server_close()
+
+    def next(self, block, data):
+        """The page hands in one piece and is told which one to send next (-1: none yet)."""
+        with self.cv:
+            if block >= 0 and self.want.pop(block, None) is not None:
+                if len(data) == min(self.BLOCK, self.size - block * self.BLOCK):
+                    self.have[block] = data
+                    while len(self.have) > 48:
+                        self.have.pop(next(iter(self.have)))
+                self.cv.notify_all()
+            end = time.time() + 15
+            while not self.closed:
+                now = time.time()
+                k = next((k for k, asked in self.want.items() if now - asked > 10), None)
+                if k is not None:
+                    self.want[k] = now
+                    return k
+                if now > end:
+                    return -1
+                self.cv.wait(min(2, max(0.05, end - now)))
+            return None
+
+    def block(self, k):
+        with self.cv:
+            for n in range(k, min(k + 6, (self.size - 1) // self.BLOCK + 1)):  # and read a little ahead
+                if n not in self.have:
+                    self.want.setdefault(n, 0)
+            self.cv.notify_all()
+            end = time.time() + 25
+            while k not in self.have:
+                if self.closed or time.time() > end:
+                    raise OSError("the other device stopped sending")
+                self.want.setdefault(k, 0)
+                self.cv.wait(1)
+            data = self.have.pop(k)
+            self.have[k] = data  # most recently used last
+            return data
+
+    def open(self):
+        return RemoteReader(self)
+
+
+class RemoteReader:
+    def __init__(self, remote):
+        self.r, self.pos = remote, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def seek(self, pos):
+        self.pos = pos
+
+    def read(self, n):
+        n = min(n, self.r.size - self.pos)
+        if n <= 0:
+            return b""
+        k, at = divmod(self.pos, self.r.BLOCK)
+        data = self.r.block(k)[at:at + n]
+        self.pos += len(data)
+        return data
+
+
+def size_of(src):
+    return src.size if isinstance(src, Remote) else os.path.getsize(src)
+
+
+def open_src(src):
+    return src.open() if isinstance(src, Remote) else open(src, "rb")
+
+
 def file_server(ip, tv_ip, path, ctype, caption=""):
     """Serve this one file, at a random address, to the TV only."""
-    url_path = f"/{secrets.token_hex(8)}{os.path.splitext(path)[1].lower()}"
+    url_path = f"/{secrets.token_hex(8)}{os.path.splitext(path.name if isinstance(path, Remote) else path)[1].lower()}"
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -45,7 +139,7 @@ def file_server(ip, tv_ip, path, ctype, caption=""):
             if self.client_address[0] != tv_ip or self.path != url_path:
                 self.close_connection = True
                 return self.send_error(403)
-            size = os.path.getsize(path)
+            size = size_of(path)
             m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")
             a, z = 0, size - 1
             if m and (m[1] or m[2]):
@@ -77,7 +171,7 @@ def file_server(ip, tv_ip, path, ctype, caption=""):
             if body:
                 left = z - a + 1
                 try:
-                    with open(path, "rb") as f:
+                    with open_src(path) as f:
                         f.seek(a)
                         while left > 0:
                             chunk = f.read(min(262144, left))
@@ -434,6 +528,7 @@ class Player:
         self.last_state, self.jumped, self.seek_no = "", 0, 0
         self.live, self.offset, self.total = None, 0, 0  # live: function(start) -> ffmpeg command
         self.path, self.subs, self.sub, self.sub_srv, self.music, self.channel = "", [], None, None, "", False
+        self.remote = None
         self.sending = threading.Lock()
 
     def soap(self, act, args="", timeout=6):
@@ -466,6 +561,9 @@ class Player:
             if self.share:
                 self.share.close()
                 self.share = None
+            if self.remote:
+                self.remote.close()
+                self.remote = None
             self.close_srv()
             self.live, self.offset, self.total = None, 0, 0
             self.path, self.subs, self.sub, self.music, self.channel = "", [], None, "", False
@@ -528,6 +626,19 @@ class Player:
         with self.lock:
             self.phase, self.title = "preparing", src if web else os.path.basename(src)
         threading.Thread(target=self.run, args=(job, src, bool(web)), daemon=True).start()
+
+    def play_remote(self, name, size, owner):
+        """Play a file that stays on a guest's device."""
+        if size <= 0:
+            raise MediaError("That file is empty.")
+        r = Remote(name, size, owner)
+        job = self.cancel()
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            self.remote, self.phase, self.title = r, "preparing", r.name
+        threading.Thread(target=self.run, args=(job, r.serve(), False), daemon=True).start()
+        return r.id
 
     def watch(self, name, url):
         """Play a live channel."""
@@ -615,7 +726,7 @@ class Player:
 
     def prepare(self, job, path):
         r = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title:format_tags=title,artist:stream_disposition=attached_pic",
-                            "-of", "json", path], capture_output=True, text=True, timeout=30)
+                            "-of", "json", path], capture_output=True, text=True, timeout=60)
         info = json.loads(r.stdout or "{}")
         st = info.get("streams", [])
         v = next((s for s in st if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
@@ -641,7 +752,7 @@ class Player:
             if job != self.job:
                 raise MediaError("cancelled")
             self.live, self.total = None if direct_ok else cmd, int(float(info.get("format", {}).get("duration") or 0))
-            self.path, self.subs = path, find_subs(path, st)
+            self.path, self.subs = path, [] if self.remote else find_subs(path, st)
             # Start with a Persian subtitle, or any subtitle file next to the video.
             self.sub = next((x for x in self.subs if x["lang"] == "Persian"), next((x for x in self.subs if "file" in x), None))
         return path
@@ -703,14 +814,14 @@ class Player:
 
         threading.Thread(target=go, daemon=True).start()
 
-    def subtitle(self, which):
+    def subtitle(self, which, name=""):
         """which: a number in the list, a file path, or None for off."""
         st = self.status()
         with self.lock:
             if isinstance(which, str):
                 if not which.lower().endswith(SUB_EXT):
                     raise MediaError("Choose an .srt, .vtt, .ass or .ssa file.")
-                self.subs.append({"file": which, "lang": "", "label": "File: " + os.path.basename(which)})
+                self.subs.append({"file": which, "lang": "", "label": "File: " + (name or os.path.basename(which))})
                 which = len(self.subs) - 1
             if which is not None and not 0 <= which < len(self.subs):
                 raise ValueError("bad subtitle")
@@ -720,7 +831,8 @@ class Player:
     def cast(self, job, path, at=0):
         self.set(job, "loading", "Sending to the TV")
         live, sub, base, caption, sub_srv = self.live, self.sub, at, "", None
-        with open(path, "rb") as f:
+        src = self.remote if self.remote and path.startswith("http://") else path
+        with open_src(src) as f:
             mkv = f.read(4) == b"\x1aE\xdf\xa3"
         ctype = self.music or ("video/x-matroska" if mkv else "video/mp4")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -742,8 +854,8 @@ class Player:
             srv, url = live_server(ip, self.tv.ip, lambda start: live(base + start + 0.001 if base else start), left,
                                    lambda start: self.started(base + start), caption)
         else:
-            flags, size = "DLNA.ORG_OP=01;DLNA.ORG_CI=0", f' size="{os.path.getsize(path)}"'
-            srv, url = file_server(ip, self.tv.ip, path, ctype, caption)
+            flags, size = "DLNA.ORG_OP=01;DLNA.ORG_CI=0", f' size="{size_of(src)}"'
+            srv, url = file_server(ip, self.tv.ip, src, ctype, caption)
         self.send(job, srv, url, ctype, flags, size, caption, sub_srv)
         if at and not live:
             self.control("seek", at)
@@ -936,6 +1048,7 @@ class Fast:
 
     def __init__(self, tv):
         self.tv, self.seen, self.offer, self.answer, self.stats, self.n, self.srv, self.ip = tv, 0, None, None, None, 0, None, ""
+        self.owner = ""
 
     def ready(self):
         return time.time() - self.seen < 4
@@ -1003,12 +1116,13 @@ class Fast:
             self.srv = None
             log("fast mode server", e)
 
-    def connect(self, sdp):
+    def connect(self, sdp, addr="", owner=""):
         self.n += 1
         mine = self.n
         self.answer = self.stats = None
+        self.owner = owner  # the guest device that is sharing, or "" for this Mac
         # Chrome hides local addresses behind random .local names, which the TV cannot look up.
-        self.offer = {"id": mine, "sdp": re.sub(r"\b[0-9a-f-]{36}\.local\b", self.ip, sdp)}
+        self.offer = {"id": mine, "sdp": re.sub(r"\b[0-9a-f-]{36}\.local\b", addr or self.ip, sdp)}
         end = time.time() + 8
         while time.time() < end and mine == self.n:
             a = self.answer

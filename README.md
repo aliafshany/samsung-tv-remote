@@ -15,7 +15,7 @@ Control a Samsung smart TV from your Mac, your phone, or a colleague's computer.
 - **Music:** play a song from the Mac, one at a time
 - **Subtitles:** files next to the video, subtitles inside the video, or one you choose
 - **Screen sharing:** show a Chrome tab, a window or the whole screen, with almost no delay in Fast mode
-- **Phones and other computers:** let people on the same Wi-Fi use the remote with a PIN
+- **Phones and other computers:** people on the same Wi-Fi can use the remote, play their own files and show their own screen, after entering a PIN
 
 ## Requirements
 
@@ -53,7 +53,11 @@ More help: [troubleshooting](docs/troubleshooting.md), [how it works](docs/how-i
 2. On the other device, open the address shown there.
 3. Enter a name and the PIN.
 
-Guests get the remote, typing, web links and playback controls. They cannot browse or play files from your Mac, or share a screen. You can remove any device from the same place.
+Guests can use the remote, change channels, and play web links and their own videos, songs and subtitles. They cannot open files on your Mac. You can remove any device from the same place.
+
+A guest's file is not copied to the Mac. Their page sends it while it plays, so they need to keep that page open.
+
+To let guests show their screen, also switch on **Let them show their screen on the TV**. It works in Chrome on a computer, not on phones. The first time, their browser warns that the page is not private, because the Mac made its own certificate. They choose **Advanced**, then **Proceed**.
 
 ## Live TV channels
 

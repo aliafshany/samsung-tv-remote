@@ -3,7 +3,7 @@
 import base64, hashlib, hmac, ipaddress, json, os, re, secrets, socket, ssl, subprocess, sys, threading, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import websocket  # websocket-client
 import media
 
@@ -294,11 +294,26 @@ class Guests:
         c = load(GUESTS)
         self.on, self.pin, self.devices = bool(c.get("on")), str(c.get("pin") or ""), c.get("devices") or []
         self.srv, self.ip, self.lock, self.fails, self.wait = None, "", threading.RLock(), 0, 0
+        self.share = bool(c.get("share"))
         r = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True)
         self.host = r.stdout.strip().lower()
 
     def store(self):
-        save(GUESTS, json.dumps({"on": self.on, "pin": self.pin, "devices": self.devices}))
+        save(GUESTS, json.dumps({"on": self.on, "share": self.share, "pin": self.pin, "devices": self.devices}))
+
+    def certificate(self, ip):
+        """A certificate made on this Mac. Browsers warn about it once, because no company vouches for it."""
+        crt, key, conf = (os.path.join(CONF, "guest." + x) for x in ("crt", "key", "cnf"))
+        text = ("[req]\ndistinguished_name=d\nx509_extensions=e\nprompt=no\n[d]\nCN=TV Remote\n[e]\n"
+                f"subjectAltName=IP:{ip},DNS:{self.host or 'localhost'}.local\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        if read(conf) != text.strip() or not os.path.exists(crt) or not os.path.exists(key):
+            save(key, "")  # created private before the key is written into it
+            save(conf, text)
+            subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "800",
+                            "-config", conf, "-keyout", key, "-out", crt], check=True, capture_output=True, timeout=30)
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.load_cert_chain(crt, key)
+        return c
 
     def serve(self):
         """Listen on the network the TV is on, and follow this Mac to a new address."""
@@ -317,13 +332,21 @@ class Guests:
             if ip:
                 try:
                     self.srv = GuestServer((ip, GUEST_PORT), GuestHandler)
+                    try:
+                        self.srv.tls = self.certificate(ip)
+                    except (OSError, subprocess.SubprocessError) as e:
+                        media.log("certificate", e)
                     self.ip = ip
                     threading.Thread(target=self.srv.serve_forever, daemon=True).start()
                 except OSError as e:
                     media.log("guest server", e)
 
-    def set(self, on=None, new_pin=False, remove=None):
+    def set(self, on=None, new_pin=False, remove=None, share=None):
         with self.lock:
+            if share is not None:
+                self.share = share
+                if not share and fast.owner:
+                    fast.stop()
             if on is not None:
                 self.on = on
             if new_pin or not self.pin:
@@ -351,10 +374,14 @@ class Guests:
 
     def known(self, token):
         h = hashlib.sha256(token.encode()).hexdigest()
-        return bool(token) and any(hmac.compare_digest(h, d["key"]) for d in self.devices)
+        return next((d["id"] for d in self.devices if token and hmac.compare_digest(h, d["key"])), "")
+
+    def share_url(self):
+        return f"https://{self.ip}:{GUEST_PORT}" if self.share and self.srv and self.srv.tls else ""
 
     def view(self):
         return {"on": self.on, "pin": self.pin if self.on else "", "url": f"http://{self.ip}:{GUEST_PORT}" if self.srv else "",
+                "share": self.share, "shareUrl": self.share_url(),
                 "devices": [{"id": d["id"], "name": d["name"]} for d in self.devices]}
 
 
@@ -414,7 +441,8 @@ def act(path, b):
         i = num(b.get("i"), -1, 500)
         player.subtitle(None if i < 0 else i)
     elif path == "/api/guests":
-        guests.set(b.get("on") if isinstance(b.get("on"), bool) else None, bool(b.get("newPin")), b.get("remove"))
+        guests.set(b.get("on") if isinstance(b.get("on"), bool) else None, bool(b.get("newPin")), b.get("remove"),
+                   b.get("share") if isinstance(b.get("share"), bool) else None)
         return guests.view()
     elif path == "/api/play":
         player.play(str(b.get("src", "")))
@@ -513,6 +541,8 @@ class Handler(BaseHTTPRequestHandler):
             out = {"on": bool(d) and d.get("PowerState", "on") == "on", "linked": bool(tv.ws)}
             if not self.guest:
                 out["guests"] = guests.view()
+            else:
+                out["shareUrl"] = guests.share_url()
             if out["on"]:
                 try:
                     out["volume"] = tv.volume()
@@ -571,13 +601,14 @@ class GuestHandler(Handler):
     guest = True
     timeout = 30
     ALLOWED = {"/api/" + x for x in ("key", "move", "click", "text", "enter", "play", "live", "media", "sub", "url", "app", "browser", "volume", "wake", "retry")}
+    SHARING = ("/api/fastopen", "/api/fast", "/api/share")
 
     def local(self):
         return self.headers.get("Host", "").lower() in (f"{guests.ip}:{GUEST_PORT}", f"{guests.host}.local:{GUEST_PORT}")
 
     def signed_in(self):
         m = re.search(r"(?:^|;\s*)tv=([\w-]+)", self.headers.get("Cookie") or "")
-        return bool(m) and guests.known(m[1])
+        return guests.known(m[1]) if m else ""
 
     def page(self):
         return super().page().replace(b"<header>", b"<script>document.documentElement.classList.add('guest')</script><header>", 1)
@@ -587,9 +618,43 @@ class GuestHandler(Handler):
             return self.reply(200, LOGIN, "text/html; charset=utf-8") if self.path == "/" else self.reply(401, {"error": "Sign in again."})
         super().do_GET()
 
+    def upload(self, size):
+        """Pieces of a guest's own video, a subtitle file, or their live screen."""
+        me = self.signed_in()
+        limit = 30_000_000 if self.path.startswith("/api/share/") else 5_000_000
+        if not me or not 0 <= size <= limit or self.path.startswith("/api/share/") and not guests.share:
+            self.close_connection = True
+            return self.reply(401 if not me else 403, {"error": "Sign in again." if not me else "Not allowed."})
+        data = self.rfile.read(size)
+        try:
+            if self.path.startswith("/api/share/"):
+                player.chunk(self.path[11:], data)
+                return self.reply(200, {"ok": True})
+            if self.path == "/api/subup":
+                name = os.path.basename(unquote(self.headers.get("X-Name", "")))[-80:]
+                if not name.lower().endswith(media.SUB_EXT):
+                    raise media.MediaError("Choose an .srt, .vtt, .ass or .ssa file.")
+                os.makedirs(media.CACHE, exist_ok=True)
+                f = os.path.join(media.CACHE, f"tv-guest-{secrets.token_hex(4)} {name}")
+                with open(f, "wb") as o:
+                    o.write(data)
+                player.subtitle(f, name)
+                return self.reply(200, {"ok": True})
+            r = player.remote
+            if not r or r.id != self.path[10:] or r.owner != me:
+                return self.reply(409, {"error": "This video has stopped."})
+            k = r.next(int(self.headers.get("X-Block", "-1")), data)
+            self.reply(409, {"error": "This video has stopped."}) if k is None else self.reply(200, {"block": k})
+        except media.MediaError as e:
+            self.reply(409, {"error": str(e)})
+        except ValueError:
+            self.reply(400, {"error": "bad request"})
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
-        if not self.local() or self.headers.get("X-TV") != "1" or not 0 <= size <= 20000:
+        if self.local() and self.headers.get("X-TV") == "1" and self.path.startswith(("/api/share/", "/api/pull/", "/api/subup")):
+            return self.upload(size)
+        if not self.local() or self.headers.get("X-TV") != "1" or not 0 <= size <= 200000:
             self.close_connection = True
             return self.reply(403, {"error": "forbidden"})
         raw = self.rfile.read(size)
@@ -598,11 +663,24 @@ class GuestHandler(Handler):
             if self.path == "/login":
                 token = guests.login(str(b.get("name", "")).strip()[:40], str(b.get("pin", ""))[:20])
                 self.send_response(200)
-                self.send_header("Set-Cookie", f"tv={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
+                self.send_header("Set-Cookie", f"tv={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000")
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
-            if not self.signed_in():
+            me = self.signed_in()
+            if not me:
                 return self.reply(401, {"error": "Sign in again."})
+            if self.path in self.SHARING and guests.share:
+                if self.path != "/api/fast":
+                    return self.reply(200, {"ok": True, **act(self.path, b)})
+                if b.get("sdp"):
+                    if player.phase != "idle":
+                        player.control("stop")
+                    return self.reply(200, {"ok": True, "sdp": fast.connect(str(b["sdp"]), self.client_address[0], me)})
+                if fast.owner == me:  # a guest can only stop their own screen
+                    fast.stop()
+                return self.reply(200, {"ok": True})
+            if self.path == "/api/remote":
+                return self.reply(200, {"id": player.play_remote(str(b.get("name", ""))[:200], num(b.get("size"), 0, 2**45), me)})
             if self.path not in self.ALLOWED:
                 return self.reply(403, {"error": "Only the Mac can do that."})
             if self.path == "/api/play":
@@ -615,7 +693,17 @@ class GuestHandler(Handler):
 
 
 class GuestServer(ThreadingHTTPServer):
+    """One address for http and https: browsers only allow screen sharing on encrypted pages."""
     daemon_threads = True
+    tls = None
+
+    def finish_request(self, request, client_address):
+        request.settimeout(30)
+        if request.recv(1, socket.MSG_PEEK) != b"\x16":  # the first byte of every encrypted visit
+            return super().finish_request(request, client_address)
+        if self.tls:
+            with self.tls.wrap_socket(request, server_side=True) as secure:
+                super().finish_request(secure, client_address)
 
     def handle_error(self, *a):
         pass

@@ -15,6 +15,10 @@ A small Python server runs on the Mac and serves the dashboard. It talks to the 
 
 **Subtitles.** They are sent to the TV as UTF-8 `.srt`. Files in Windows-1256, common for Persian, are detected and converted. A converted stream always restarts on a keyframe after a jump, so the app finds that keyframe and shifts the subtitles to match.
 
+**Guest files.** The guest's browser keeps the file and sends one-megabyte pieces as the TV or ffmpeg asks for them, so a large film starts without being uploaded first.
+
+**Guest screen sharing.** Browsers allow it only on encrypted pages. The guest port accepts HTTP and HTTPS on the same address, and the page switches to HTTPS when a guest chooses to share.
+
 ## Ports on the Mac
 
 | Port | Open to | When |
