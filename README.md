@@ -11,8 +11,11 @@ Control a Samsung smart TV from your Mac, your phone, or a colleague's computer.
 - **Remote:** arrows, Home, Back, volume, source, power, and a touchpad for the TV's browser
 - **Typing:** type into the TV's search boxes from your keyboard, in any language
 - **Videos:** drop a file on the page and it plays on the TV. Sound formats the TV cannot play, such as DTS, are converted while the video plays
-- **Live TV:** Iranian channels from Telewebion, played on the TV with one click
-- **Music:** play a song from the Mac, one at a time
+- **Live TV:** IRIB and Turkish channels from a dropdown, plus your own list
+- **Queue:** drop several files or a folder; they play in order, with Previous and Next
+- **Music:** MP3, AAC, FLAC and WAV as they are, other formats converted first
+- **Pictures:** photos, including HEIC from an iPhone. Several become a slideshow; add songs to the same drop for music
+- **Continue watching:** films of 10 minutes or more start where you stopped
 - **Subtitles:** files next to the video, subtitles inside the video, or one you choose
 - **Screen sharing:** show a Chrome tab, a window or the whole screen, with almost no delay in Fast mode
 - **Phones and other computers:** people on the same Wi-Fi can use the remote, play their own files and show their own screen, after entering a PIN
@@ -53,7 +56,7 @@ More help: [troubleshooting](docs/troubleshooting.md), [how it works](docs/how-i
 2. On the other device, open the address shown there.
 3. Enter a name and the PIN.
 
-Guests can use the remote, change channels, and play web links and their own videos, songs and subtitles. They cannot open files on your Mac. You can remove any device from the same place.
+Guests can use the remote, change channels, and play web links and their own videos, songs, pictures and subtitles. They cannot open files on your Mac. You can remove any device from the same place.
 
 A guest's file is not copied to the Mac. Their page sends it while it plays, so they need to keep that page open.
 
@@ -61,7 +64,15 @@ To let guests show their screen, also switch on **Let them show their screen on 
 
 ## Live TV channels
 
-The list is in `channels.json`: a name, a name in the local language and an HLS (`.m3u8`) address for each channel. Add any stream you are allowed to watch, then run `./mac/build.sh --install` again. The channels belong to their broadcasters, and an address can change or stop working at any time.
+The channels that come with the app are in `channels.json`. To add your own, create `~/.config/samsung-tv/channels.json`. It is read each time, so there is nothing to rebuild:
+
+```json
+[
+  {"id": "mychannel", "name": "My channel", "local": "", "group": "My channels", "url": "https://example.com/live.m3u8"}
+]
+```
+
+Each `id` must be unique. Add only streams you are allowed to watch. The channels belong to their broadcasters, and an address can change or stop working at any time. Guests see the whole list, including your own channels.
 
 ## Known limits
 

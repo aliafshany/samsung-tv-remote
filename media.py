@@ -1,5 +1,6 @@
 """Play a Mac file (video or music) or a web video on the TV over DLNA."""
 import glob, hashlib, json, os, re, secrets, shutil, socket, subprocess, threading, time, unicodedata, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from urllib.parse import urljoin
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -114,6 +115,46 @@ class RemoteReader:
         return data
 
 
+PLACES = os.path.expanduser("~/.config/samsung-tv/places.json")
+KINDS = {"picture": (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".avif"),
+         "music": (".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".aif", ".aiff", ".wma"),
+         "video": (".mp4", ".mkv", ".mov", ".m4v", ".avi", ".ts", ".m2ts", ".mts", ".webm", ".wmv", ".mpg", ".mpeg", ".flv", ".vob", ".3gp")}
+
+
+def kind_of(name):
+    ext = os.path.splitext(name)[1].lower()
+    return next((k for k, exts in KINDS.items() if ext in exts), "")
+
+
+def in_order(items, name):
+    """Episode 2 comes before episode 10."""
+    return sorted(items, key=lambda x: [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"([0-9]+)", name(x).lower())])
+
+
+def load_places():
+    try:
+        with open(PLACES, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def to_jpeg(src, out, w=3840, h=2160, pad=False):
+    """Make a JPEG the TV can show, turned the right way up. The original is not changed."""
+    # sips reads every format macOS knows, such as HEIC; ffmpeg then applies the camera's rotation.
+    raw, jpg = out + "-raw.jpg", out + ".jpg"
+    subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "95", src, "--out", raw], capture_output=True, timeout=60)
+    if not os.path.exists(raw):
+        return ""
+    vf = f"scale=w='min({w},iw)':h='min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if pad:
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:-1:-1,setsar=1"
+    subprocess.run([tool("ffmpeg"), "-v", "error", "-y", "-i", raw, "-frames:v", "1", "-map_metadata", "-1", "-vf", vf,
+                    "-pix_fmt", "yuvj420p", "-q:v", "2", jpg], capture_output=True, timeout=60)
+    os.remove(raw)
+    return jpg if os.path.exists(jpg) else ""
+
+
 def size_of(src):
     return src.size if isinstance(src, Remote) else os.path.getsize(src)
 
@@ -196,10 +237,13 @@ def file_server(ip, tv_ip, path, ctype, caption=""):
 LIVE = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000"
 
 
-def live_server(ip, tv_ip, cmd, total, on_start, caption="", channel=False):
+def live_server(ip, tv_ip, cmd, total, on_start, caption="", channel=None):
     """Stream ffmpeg's output straight to the TV, converting only as fast as it plays."""
     url_path = f"/{secrets.token_hex(8)}.ts"
     procs, closed = set(), threading.Event()
+    ready = [channel] if channel else []  # a channel is already running: (process, its first bytes)
+    if channel:
+        procs.add(channel[0])
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -236,9 +280,13 @@ def live_server(ip, tv_ip, cmd, total, on_start, caption="", channel=False):
             again = True
             while again:
                 began = time.time()
-                p = subprocess.Popen(cmd(start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-                procs.add(p)
                 try:
+                    p, head = ready.pop()
+                except IndexError:
+                    p, head = subprocess.Popen(cmd(start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL), b""
+                    procs.add(p)
+                try:
+                    self.wfile.write(head)
                     while chunk := p.stdout.read1(188 * 1024):
                         self.wfile.write(chunk)
                     # A channel that drops out after playing for a while is picked up again.
@@ -492,7 +540,8 @@ def keyframe(path, t):
 
 
 def best_variant(url, tallest=1080):
-    """A channel's playlist lists several qualities: take the best one up to 1080p."""
+    """A channel's playlist lists several qualities: take the best one up to 1080p.
+    Returns the address of the picture, and of the sound when it is a separate stream."""
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12) as r:
             text, base = r.read(500_000).decode(errors="replace"), r.geturl()
@@ -500,18 +549,35 @@ def best_variant(url, tallest=1080):
         raise MediaError("This channel is not answering. Try again, or switch your VPN on or off.")
     if "#EXTM3U" not in text:
         raise MediaError("This channel is off the air right now.")
-    found, lines = [], text.splitlines()
+    found, sounds, lines = [], {}, text.splitlines()
     for i, line in enumerate(lines):
-        if line.startswith("#EXT-X-STREAM-INF"):
+        if line.startswith("#EXT-X-MEDIA") and "TYPE=AUDIO" in line:
+            group, uri = re.search(r'GROUP-ID="([^"]*)"', line), re.search(r'URI="([^"]*)"', line)
+            if group and uri and (group[1] not in sounds or "DEFAULT=YES" in line):
+                sounds[group[1]] = urljoin(base, uri[1])
+        elif line.startswith("#EXT-X-STREAM-INF"):
             size, rate = re.search(r"RESOLUTION=\d+x(\d+)", line), re.search(r"[:,]BANDWIDTH=(\d+)", line)
+            group = re.search(r'[:,]AUDIO="([^"]*)"', line)
             uri = next((x.strip() for x in lines[i + 1:] if x.strip() and not x.startswith("#")), "")
             if uri:
-                found.append((int(size[1]) if size else 0, int(rate[1]) if rate else 0, urljoin(base, uri)))
+                found.append((int(size[1]) if size else 0, int(rate[1]) if rate else 0, urljoin(base, uri), sounds.get(group[1], "") if group else ""))
     if found:
-        return max([f for f in found if f[0] <= tallest + 8] or [min(found)])[2]
+        return max([f for f in found if f[0] <= tallest + 8] or [min(found)])[2:]
     if "#EXTINF" not in text:
         raise MediaError("This channel is off the air right now.")
-    return base
+    return base, ""
+
+
+def channel_input(url, playlist):
+    """What ffmpeg should read. With separate sound, a playlist of just the two, so ffmpeg keeps them in step
+    without first checking every other quality, which takes longer than the TV is willing to wait."""
+    picture, sound = best_variant(url)
+    if not sound:
+        return ["-i", picture]
+    with open(playlist, "w") as f:
+        f.write(f'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="a",DEFAULT=YES,AUTOSELECT=YES,URI="{sound}"\n'
+                f'#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="a"\n{picture}\n')
+    return ["-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-allowed_extensions", "ALL", "-f", "hls", "-i", playlist]
 
 
 # Sound the TV plays as it is: ffprobe container name -> (codecs, type)
@@ -530,6 +596,8 @@ class Player:
         self.path, self.subs, self.sub, self.sub_srv, self.music, self.channel = "", [], None, None, "", False
         self.remote = None
         self.sending = threading.Lock()
+        self.queue, self.at, self.qid, self.owner = [], 0, "", ""
+        self.slide, self.hold, self.key, self.resumed, self.exact, self.on_tv = 6, False, "", 0, False, ""
 
     def soap(self, act, args="", timeout=6):
         svc = "urn:schemas-upnp-org:service:AVTransport:1"
@@ -552,9 +620,12 @@ class Player:
                 raise MediaError("cancelled")
             self.phase, self.note = phase, note
 
-    def cancel(self):
+    def cancel(self, keep=False):
         with self.lock:
             self.job += 1
+            self.key, self.resumed, self.exact = "", 0, False
+            if not keep:
+                self.queue, self.at, self.qid, self.owner, self.hold = [], 0, "", "", False
             if self.proc and self.proc.poll() is None:
                 self.proc.terminate()
             self.proc = None
@@ -616,29 +687,181 @@ class Player:
         sh.write(data)
 
     def play(self, src):
+        """A web link, a file, or a folder on this Mac."""
         src = src.strip().strip("'\"")
-        web = re.match(r"https?://\S+$", src)
-        if not web:
-            src = os.path.expanduser(src)
-            if not os.path.isfile(src):
-                raise MediaError("Not a web link or a file on this Mac.")
-        job = self.cancel()
-        with self.lock:
-            self.phase, self.title = "preparing", src if web else os.path.basename(src)
-        threading.Thread(target=self.run, args=(job, src, bool(web)), daemon=True).start()
+        if re.match(r"https?://\S+$", src):
+            return self.start([{"title": src, "src": src, "web": True}])
+        src = os.path.expanduser(src)
+        if os.path.isdir(src):
+            found = [os.path.join(d, f) for d, dirs, files in os.walk(src) if not dirs.sort() for f in files]
+            return self.play_files([f for f in found if kind_of(f) and not os.path.basename(f).startswith(".")])
+        if not os.path.isfile(src):
+            raise MediaError("Not a web link or a file on this Mac.")
+        self.play_files([src])
 
-    def play_remote(self, name, size, owner):
-        """Play a file that stays on a guest's device."""
-        if size <= 0:
-            raise MediaError("That file is empty.")
-        r = Remote(name, size, owner)
-        job = self.cancel()
+    def play_files(self, paths):
+        self.start([{"title": os.path.basename(p), "src": p} for p in in_order(paths, lambda p: p)])
+
+    def play_remote(self, files, owner):
+        """Play files that stay on a guest's device. Returns the order they will be asked for in."""
+        files = [(str(f.get("name", ""))[:300], int(f.get("size") or 0), i) for i, f in enumerate(files)]
+        files = in_order([f for f in files if f[1] > 0], lambda f: f[0])
+        return self.start([{"title": os.path.basename(n), "remote": (n, size, i)} for n, size, i in files], owner)
+
+    def start(self, items, owner=""):
+        if len(items) > 1:
+            items = [x for x in items if kind_of(x["title"])]
+        if not items:
+            raise MediaError("There is nothing here the TV can play.")
+        songs = [x for x in items if kind_of(x["title"]) == "music"]
+        pictures = [x for x in items if kind_of(x["title"]) == "picture"]
+        if songs and len(pictures) > 1 and len(songs) + len(pictures) == len(items):
+            items = [{"title": f"Slideshow, {len(pictures)} pictures", "pictures": pictures[:300], "songs": songs[:30]}]
+        self.cancel()
+        with self.lock:
+            self.queue, self.at, self.qid, self.owner = items[:500], 0, secrets.token_hex(8), owner
+            qid = self.qid
+        self.go(0)
+        return qid
+
+    def go(self, i):
+        """Play item i of the queue."""
+        with self.lock:
+            if not 0 <= i < len(self.queue):
+                raise MediaError("That is the end of the list.")
+            job = self.cancel(keep=True)
+            self.at, item = i, self.queue[i]
+            self.phase, self.title = "preparing", item["title"]
+        threading.Thread(target=self.run, args=(job, item), daemon=True).start()
+
+    def borrow(self, job, item):
+        """Make a guest's file readable here, without copying it."""
+        r = Remote(*item["remote"][:2], self.owner)
+        r.index = item["remote"][2]
+        url = r.serve()
+        with self.lock:
+            if job != self.job:
+                r.close()
+                raise MediaError("cancelled")
+            old, self.remote = self.remote, r
+        if old:
+            old.close()
+        return url
+
+    def pull(self, qid, owner, index, block, data):
+        """A guest's page hands in a piece of a file and asks what to send next. None: the list was replaced."""
+        if qid != self.qid or owner != self.owner:
+            return None
+        r = self.remote
+        if r:
+            k = r.next(block if index == r.index else -1, data)
+            if k is not None:
+                return r.index, k
+        time.sleep(0.4)
+        return -1, -1
+
+    def local_copy(self, job, item, n):
+        if "src" in item:
+            return item["src"]
+        self.borrow(job, item)
+        if self.remote.size > 300_000_000:
+            raise MediaError("One of these files is too large for a slideshow.")
+        out = f"{CACHE}/tv-{job}-get{n}{os.path.splitext(item['title'])[1].lower()}"
+        with self.remote.open() as f, open(out, "wb") as o:
+            while part := f.read(1 << 20):
+                o.write(part)
+        return out
+
+    def slideshow(self, job, item):
+        """Pictures with music: the TV plays one thing at a time, so this Mac turns them into a video while it plays."""
+        total, jpgs, songs = len(item["pictures"]), [], []
+        for i in range(0, total, 4):
+            self.set(job, "preparing", f"Preparing pictures, {i} of {total}")
+            batch = [self.local_copy(job, x, i + n) for n, x in enumerate(item["pictures"][i:i + 4])]
+            with ThreadPoolExecutor(4) as ex:
+                jpgs += [j for j in ex.map(lambda p: to_jpeg(p[1], f"{CACHE}/tv-{job}-pic{i + p[0]}", 1920, 1080, True), enumerate(batch)) if j]
+        if not jpgs:
+            raise MediaError("Could not open these pictures.")
+        for n, x in enumerate(item["songs"]):
+            self.set(job, "preparing", f"Preparing music, {n} of {len(item['songs'])}")
+            out = f"{CACHE}/tv-{job}-song{n}.m4a"
+            code, _ = self.spawn(job, [tool("ffmpeg"), "-v", "error", "-y", "-i", self.local_copy(job, x, f"s{n}"), "-map", "0:a:0", "-ac", "2", "-ar", "48000",
+                                       "-c:a", "aac", "-b:a", "192k", out], lambda line: None)
+            if not code:
+                songs.append(out)
+        if not songs:
+            raise MediaError("Could not open this music.")
+        each = self.slide
+        music, pics = f"{CACHE}/tv-{job}-music.txt", f"{CACHE}/tv-{job}-pics.txt"
+        with open(music, "w") as f:
+            f.write("".join(f"file '{x}'\n" for x in songs))
+
+        def cmd(start):
+            first = min(int(start // each), len(jpgs) - 1)
+            with open(pics, "w") as f:
+                for j in jpgs[first:]:
+                    f.write(f"file '{j}'\nduration {each - start % each if j == jpgs[first] else each}\n")
+                f.write(f"file '{jpgs[-1]}'\n")
+            return [tool("ffmpeg"), "-v", "error", "-f", "concat", "-safe", "0", "-i", pics, "-stream_loop", "-1", "-f", "concat", "-safe", "0", "-i", music,
+                    "-map", "0:v", "-map", "1:a", "-vf", "fps=25,format=yuv420p", "-c:v", "h264_videotoolbox", "-b:v", "6M", "-g", "50",
+                    "-af", f"atrim=start={start},asetpts=PTS-STARTPTS", "-c:a", "ac3", "-b:a", "256k", "-t", str(len(jpgs) * each - start), "-f", "mpegts", "pipe:1"]
+
         with self.lock:
             if job != self.job:
                 raise MediaError("cancelled")
-            self.remote, self.phase, self.title = r, "preparing", r.name
-        threading.Thread(target=self.run, args=(job, r.serve(), False), daemon=True).start()
-        return r.id
+            self.live, self.total, self.path, self.exact = cmd, len(jpgs) * each, jpgs[0], True
+        return jpgs[0]
+
+    def follow(self, job):
+        """Watch what is playing: remember the place in a film, and move on when an item ends."""
+        began, seen, last, saved, ended, key = time.time(), False, 0, 0, 0, self.key
+        while job == self.job:
+            time.sleep(1)
+            if self.phase != "casting" or self.share or self.channel:
+                continue
+            st = self.status()
+            state, pos, dur = st.get("state"), st.get("pos") or 0, st.get("dur") or 0
+            more = self.at + 1 < len(self.queue)
+            if state == "PLAYING":
+                if not seen:
+                    seen, began = True, time.time()
+                if pos:
+                    last = pos
+                if self.music == "image/jpeg":
+                    if self.hold:
+                        began = time.time()
+                    elif more and time.time() - began >= self.slide:
+                        return self.advance(job)
+                elif key and dur >= 600 and time.time() - saved > 10 and job == self.job:
+                    saved = time.time()
+                    self.remember(key, pos, dur)
+            ended = ended + 1 if seen and state in ("STOPPED", "NO_MEDIA_PRESENT") else 0
+            if ended >= 2:
+                # Stopped far from the end means someone pressed Stop or Exit on the TV: do not carry on.
+                done = self.music != "image/jpeg" and (not dur or dur - last <= max(5, min(20, dur * 0.1)))
+                if done and key:
+                    self.remember(key, 0, 0)
+                if done and more:
+                    self.advance(job)
+                return
+
+    def advance(self, job):
+        with self.lock:
+            if job == self.job and self.at + 1 < len(self.queue):
+                self.go(self.at + 1)
+
+    def remember(self, key, pos, dur):
+        """Keep the place in the last 200 films. pos 0 forgets this one."""
+        with self.lock:
+            places = load_places()
+            places.pop(key, None)
+            if 60 < pos < dur - max(120, dur * 0.04):
+                places[key] = int(pos)
+            os.makedirs(os.path.dirname(PLACES), mode=0o700, exist_ok=True)
+            fd = os.open(PLACES + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(dict(list(places.items())[-200:]), f, ensure_ascii=False)
+            os.replace(PLACES + ".new", PLACES)
 
     def watch(self, name, url):
         """Play a live channel."""
@@ -649,17 +872,32 @@ class Player:
 
     def run_channel(self, job, url):
         try:
-            src = best_variant(url)
+            os.makedirs(CACHE, exist_ok=True)
+            src = channel_input(url, f"{CACHE}/tv-{job}-channel.m3u8")
 
             def cmd(start):
-                return [tool("ffmpeg"), "-v", "error", "-rw_timeout", "15000000", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+                return [tool("ffmpeg"), "-v", "error", "-rw_timeout", "15000000", *src, "-map", "0:v:0", "-map", "0:a:0?",
                         "-c", "copy", "-f", "mpegts", "-flush_packets", "1", "pipe:1"]
 
+            # The TV gives up on a slow start, so it is only asked to play once the channel is coming in.
+            p = subprocess.Popen(cmd(0), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            with self.lock:
+                if job != self.job:
+                    p.kill()
+                    raise MediaError("cancelled")
+                self.proc = p
+            slow = threading.Timer(25, p.kill)
+            slow.start()
+            head = p.stdout.read1(188 * 1024)
+            slow.cancel()
+            if not head:
+                p.wait()
+                raise MediaError("This channel is not sending a picture right now. Try again, or switch your VPN on or off.")
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect((self.tv.ip, 9))
             ip = s.getsockname()[0]
             s.close()
-            srv, link = live_server(ip, self.tv.ip, cmd, 0, lambda start: None, channel=True)
+            srv, link = live_server(ip, self.tv.ip, cmd, 0, lambda start: None, channel=(p, head))
             self.send(job, srv, link, "video/mpeg", SHARE, "")
         except Exception as e:
             log("channel", repr(e))
@@ -669,7 +907,7 @@ class Player:
                     self.cancel()
                     self.phase, self.title, self.note = "error", title, str(e) if isinstance(e, MediaError) else "Could not open this channel."
 
-    def run(self, job, src, web):
+    def run(self, job, item):
         try:
             os.makedirs(CACHE, exist_ok=True)
             for old in glob.glob(CACHE + "/tv-*"):  # only this app's earlier copies
@@ -677,13 +915,28 @@ class Player:
                     os.remove(old)
                 except OSError:
                     pass
-            path = self.download(job, src) if web else src
-            self.cast(job, self.prepare(job, path))
-        except Exception as e:
+            if "pictures" in item:
+                return self.cast(job, self.slideshow(job, item))
+            if "remote" in item:
+                path, key = self.borrow(job, item), f"{item['title']}|{item['remote'][1]}"
+            else:
+                path, key = self.download(job, item["src"]) if item.get("web") else item["src"], item["src"]
+            path = self.prepare(job, path)
+            at = load_places().get(key, 0) if not self.music and self.total >= 600 else 0
             with self.lock:
-                if job == self.job:
-                    self.phase = "error"
-                    self.note = str(e) if isinstance(e, MediaError) else f"Could not play this video ({type(e).__name__})."
+                if job != self.job:
+                    return
+                self.key, self.resumed = "" if self.music else key, at
+            self.cast(job, path, at)
+        except Exception as e:
+            log("play", repr(e))
+            with self.lock:
+                if job != self.job:
+                    return
+                if self.at + 1 < len(self.queue):  # skip what cannot be played
+                    return self.go(self.at + 1)
+                self.phase = "error"
+                self.note = str(e) if isinstance(e, MediaError) else f"Could not play this file ({type(e).__name__})."
 
     def spawn(self, job, cmd, online):
         with self.lock:
@@ -724,7 +977,28 @@ class Player:
             raise MediaError("Download failed: " + err.replace("ERROR: ", "")[:200])
         return got["f"]
 
+    def prepare_picture(self, job, path):
+        self.set(job, "preparing", "Preparing the picture")
+        src, out = f"{CACHE}/tv-{job}-in{os.path.splitext(self.title)[1].lower()}", f"{CACHE}/tv-{job}-picture"
+        if self.remote:
+            if self.remote.size > 200_000_000:
+                raise MediaError("This picture is too large.")
+            with self.remote.open() as f, open(src, "wb") as o:
+                while part := f.read(1 << 20):
+                    o.write(part)
+        else:
+            src = path
+        if not to_jpeg(src, out):
+            raise MediaError("Could not open this picture.")
+        with self.lock:
+            if job != self.job:
+                raise MediaError("cancelled")
+            self.live, self.total, self.path, self.music = None, 0, out + ".jpg", "image/jpeg"
+        return out + ".jpg"
+
     def prepare(self, job, path):
+        if kind_of(self.remote.name if self.remote else path) == "picture":
+            return self.prepare_picture(job, path)
         r = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name,duration:stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title:format_tags=title,artist:stream_disposition=attached_pic",
                             "-of", "json", path], capture_output=True, text=True, timeout=60)
         info = json.loads(r.stdout or "{}")
@@ -840,7 +1114,7 @@ class Player:
         ip = s.getsockname()[0]
         s.close()
         if live and at:
-            base = keyframe(path, at)
+            base = at if self.exact else keyframe(path, at)
         if sub:
             f = f"{CACHE}/tv-{job}-caption.srt"
             text = shift_srt(self.sub_text(job, path, sub), base if live else 0)
@@ -858,7 +1132,11 @@ class Player:
             srv, url = file_server(ip, self.tv.ip, src, ctype, caption)
         self.send(job, srv, url, ctype, flags, size, caption, sub_srv)
         if at and not live:
+            resumed = self.resumed
             self.control("seek", at)
+            with self.lock:
+                if job == self.job:
+                    self.resumed = resumed
 
     def send(self, *a):
         with self.sending:  # one at a time, so an older request cannot overtake a newer one
@@ -873,11 +1151,13 @@ class Player:
                 return
             self.close_srv()
             self.srv, self.sub_srv, title = srv, sub_srv, self.title
-        self.halt()
+        if not (ctype == "image/jpeg" and self.on_tv == ctype):  # one picture can replace another directly
+            self.halt()
+        self.on_tv = ctype
         cap = "".join(f'<sec:{t} sec:type="srt">{caption}</sec:{t}>' for t in ("CaptionInfo", "CaptionInfoEx")) if caption else ""
         didl = ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
                 'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="1" parentID="0" restricted="1">'
-                f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.{"audioItem.musicTrack" if ctype.startswith("audio/") else "videoItem"}</upnp:class>'
+                f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.{"audioItem.musicTrack" if ctype.startswith("audio/") else "imageItem.photo" if ctype == "image/jpeg" else "videoItem"}</upnp:class>'
                 f'<res protocolInfo="http-get:*:{ctype}:{flags}"{size}>{url}</res>{cap}</item></DIDL-Lite>')
         for attempt in range(4):
             try:
@@ -900,6 +1180,7 @@ class Player:
                 time.sleep(0.7)
                 self.set(job, "loading", "Starting on the TV")
         self.set(job, "casting")
+        threading.Thread(target=self.follow, args=(job,), daemon=True).start()
 
     def halt(self):
         """Close the video that is on the TV now and wait until it is gone."""
@@ -922,6 +1203,13 @@ class Player:
 
     def control(self, cmd, value=None):
         log("control", cmd, "" if value is None else value, "phase", self.phase)
+        if cmd in ("next", "prev", "item"):
+            return self.go(self.at + 1 if cmd == "next" else self.at - 1 if cmd == "prev" else int(value))
+        if self.music == "image/jpeg" and cmd in ("pause", "resume"):
+            self.hold = cmd == "pause"
+            return
+        if cmd == "seek":
+            self.resumed = 0
         if cmd == "pause":
             self.soap("Pause")
         elif cmd == "resume":
@@ -952,6 +1240,8 @@ class Player:
             try:
                 if casting:
                     self.soap("Stop")
+                elif self.queue:  # the item before this one may still be on the screen
+                    self.halt()
             finally:
                 with self.lock:
                     if job == self.job:  # do not cancel something started meanwhile
@@ -959,7 +1249,8 @@ class Player:
 
     def status(self):
         sh = self.share
-        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh), "music": bool(self.music), "channel": self.channel,
+        out = {"phase": self.phase, "title": self.title, "note": self.note, "share": bool(sh), "music": bool(self.music), "picture": self.music == "image/jpeg",
+               "qid": self.qid, "at": self.at, "count": len(self.queue), "hold": self.hold, "slide": self.slide, "resumed": self.resumed, "channel": self.channel,
                "subs": [x["label"] for x in self.subs], "sub": next((i for i, x in enumerate(self.subs) if x is self.sub), -1)}
         if self.phase == "casting":
             try:
@@ -983,7 +1274,7 @@ class Player:
         return out
 
 
-def locate(name, size, modified):
+def locate(name, size, modified, near=()):
     """Find a file dropped on the page. Browsers give its name, size and date, but not its folder."""
     nfc = lambda s: unicodedata.normalize("NFC", s)
     name = nfc(os.path.basename(name))
@@ -997,6 +1288,9 @@ def locate(name, size, modified):
             return False
         return nfc(os.path.basename(p)) == name and os.path.isfile(p) and st.st_size == size and abs(st.st_mtime - modified / 1000) < 2
 
+    for folder in near:  # files dropped together are usually in the same folder
+        if same(os.path.join(folder, name)):
+            return os.path.join(folder, name)
     q = name.replace("\\", "\\\\").replace('"', '\\"').replace("*", "\\*")
     try:
         out = subprocess.run(["/usr/bin/mdfind", "-0", f'kMDItemFSName == "{q}"'], capture_output=True, timeout=6).stdout
@@ -1139,8 +1433,9 @@ class Fast:
         self.offer = self.stats = None
 
 
-def choose(what="a video or song to play on the TV"):
-    """Mac file dialog. Returns a path, or '' when cancelled."""
-    r = subprocess.run(["osascript", "-e", "activate", "-e", f'POSIX path of (choose file with prompt "Choose {what}")'],
-                       capture_output=True, text=True)
-    return r.stdout.strip()
+def choose(what="videos, songs or pictures for the TV", many=True):
+    """Mac file dialog. Returns the chosen paths, or none when cancelled."""
+    script = f'choose file with prompt "Choose {what}"' + (" with multiple selections allowed" if many else "")
+    r = subprocess.run(["osascript", "-e", "activate", "-e", f"set picked to ({script}) as list", "-e", 'set out to ""', "-e", "repeat with f in picked",
+                        "-e", "set out to out & POSIX path of f & linefeed", "-e", "end repeat", "-e", "out"], capture_output=True, text=True)
+    return [x for x in r.stdout.splitlines() if x]

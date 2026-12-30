@@ -283,8 +283,17 @@ class TV:
 
 
 def channels():
+    """The channels that come with the app, then your own list in ~/.config/samsung-tv/channels.json."""
     with open(os.path.join(HERE, "channels.json"), encoding="utf-8") as f:
-        return json.load(f)
+        out = json.load(f)
+    try:
+        with open(os.path.join(CONF, "channels.json"), encoding="utf-8") as f:
+            out += [c for c in json.load(f) if c.get("id") and c.get("name") and str(c.get("url", "")).startswith("http")]
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        media.log("your channel list could not be read", repr(e))
+    return out
 
 
 class Guests:
@@ -415,7 +424,7 @@ def act(path, b):
     elif path == "/api/choose":
         p = media.choose()
         if p:
-            player.play(p)
+            player.play_files(p)
         return {"chosen": bool(p)}
     elif path == "/api/share":
         return {"id": player.start_share(bool(b.get("audio", True)))}
@@ -426,17 +435,29 @@ def act(path, b):
             return {"sdp": fast.connect(str(b["sdp"]))}
         fast.stop()
     elif path == "/api/drop":
-        f = media.locate(str(b.get("name", ""))[:300], num(b.get("size"), 0, 2**50), num(b.get("modified"), 0, 2**50))
-        player.subtitle(f) if f.lower().endswith(media.SUB_EXT) else player.play(f)
+        found, missing = [], 0
+        for f in (b.get("files") or [])[:500]:
+            near = dict.fromkeys(os.path.dirname(x) for x in reversed(found))
+            try:
+                found.append(media.locate(str(f.get("name", ""))[:300], num(f.get("size"), 0, 2**50), num(f.get("modified"), 0, 2**50), near))
+            except media.MediaError:
+                missing += 1
+                if missing == 3:  # each miss is a slow search
+                    break
+        if not found:
+            raise media.MediaError("Could not find that on this Mac. Click to choose the files instead.")
+        player.subtitle(found[0]) if len(found) == 1 and found[0].lower().endswith(media.SUB_EXT) else player.play_files(found)
+    elif path == "/api/slide":
+        player.slide = num(b.get("seconds"), 3, 60)
     elif path == "/api/live":
         c = next((c for c in channels() if c["id"] == b.get("id")), None)
         if not c:
             raise ValueError("That channel is not in the list.")
         player.watch(c["name"], c["url"])
     elif path == "/api/subfile":
-        p = media.choose("a subtitle file")
+        p = media.choose("a subtitle file", False)
         if p:
-            player.subtitle(p)
+            player.subtitle(p[0])
     elif path == "/api/sub":
         i = num(b.get("i"), -1, 500)
         player.subtitle(None if i < 0 else i)
@@ -447,9 +468,9 @@ def act(path, b):
     elif path == "/api/play":
         player.play(str(b.get("src", "")))
     elif path == "/api/media":
-        if b.get("cmd") not in ("pause", "resume", "seek", "stop"):
+        if b.get("cmd") not in ("pause", "resume", "seek", "stop", "next", "prev", "item"):
             raise ValueError("bad command")
-        player.control(b["cmd"], num(b.get("value"), 0, 360000) if b["cmd"] == "seek" else None)
+        player.control(b["cmd"], num(b.get("value"), 0, 360000) if b["cmd"] in ("seek", "item") else None)
     elif path == "/api/url":
         u = str(b.get("url", "")).strip()
         if "://" not in u:
@@ -529,7 +550,9 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "vazirmatn.woff2"), "rb") as f:
                 return self.reply(200, f.read(), "font/woff2")
         if self.path == "/api/channels":
-            return self.reply(200, [{k: c.get(k, "") for k in ("id", "name", "local")} for c in channels()])
+            return self.reply(200, [{k: c.get(k, "") for k in ("id", "name", "local", "group")} for c in channels()])
+        if self.path == "/api/queue":
+            return self.reply(200, [x["title"] for x in player.queue])
         if self.path == "/api/media":
             return self.reply(200, {**player.status(), "ime": tv.ime, "imeText": tv.ime_text,
                                     "fast": fast.ready(), "fastUrl": f"{fast.ip}:{fast.PORT}" if fast.srv else "", "stats": fast.stats})
@@ -600,7 +623,7 @@ def public_link(u):
 class GuestHandler(Handler):
     guest = True
     timeout = 30
-    ALLOWED = {"/api/" + x for x in ("key", "move", "click", "text", "enter", "play", "live", "media", "sub", "url", "app", "browser", "volume", "wake", "retry")}
+    ALLOWED = {"/api/" + x for x in ("key", "move", "click", "text", "enter", "play", "live", "slide", "media", "sub", "url", "app", "browser", "volume", "wake", "retry")}
     SHARING = ("/api/fastopen", "/api/fast", "/api/share")
 
     def local(self):
@@ -640,11 +663,8 @@ class GuestHandler(Handler):
                     o.write(data)
                 player.subtitle(f, name)
                 return self.reply(200, {"ok": True})
-            r = player.remote
-            if not r or r.id != self.path[10:] or r.owner != me:
-                return self.reply(409, {"error": "This video has stopped."})
-            k = r.next(int(self.headers.get("X-Block", "-1")), data)
-            self.reply(409, {"error": "This video has stopped."}) if k is None else self.reply(200, {"block": k})
+            k = player.pull(self.path[10:], me, int(self.headers.get("X-File", "-1")), int(self.headers.get("X-Block", "-1")), data)
+            self.reply(409, {"error": "This has stopped."}) if k is None else self.reply(200, {"file": k[0], "block": k[1]})
         except media.MediaError as e:
             self.reply(409, {"error": str(e)})
         except ValueError:
@@ -680,7 +700,7 @@ class GuestHandler(Handler):
                     fast.stop()
                 return self.reply(200, {"ok": True})
             if self.path == "/api/remote":
-                return self.reply(200, {"id": player.play_remote(str(b.get("name", ""))[:200], num(b.get("size"), 0, 2**45), me)})
+                return self.reply(200, {"id": player.play_remote([f for f in (b.get("files") or [])[:500] if isinstance(f, dict)], me)})
             if self.path not in self.ALLOWED:
                 return self.reply(403, {"error": "Only the Mac can do that."})
             if self.path == "/api/play":

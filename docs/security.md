@@ -8,4 +8,6 @@
 - Pairing details are stored in `~/.config/samsung-tv`, readable only by you. Do not share that folder: it holds the TV's access token.
 - The TV's own certificate cannot be verified, so the app accepts whatever certificate the TV presents.
 
+- To continue films, the app keeps the names and positions of the last 200 in `~/.config/samsung-tv/places.json`, on your Mac only.
+
 To forget everything, quit the app, delete `~/.config/samsung-tv`, and remove the Mac from the TV's **Device Connection Manager**.

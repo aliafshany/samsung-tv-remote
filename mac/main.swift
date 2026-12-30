@@ -17,7 +17,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(withTitle: "Open TV Remote", action: #selector(open), keyEquivalent: "o")
-        menu.addItem(withTitle: "Play a Video or Song…", action: #selector(choose), keyEquivalent: "")
+        menu.addItem(withTitle: "Play or Show a File…", action: #selector(choose), keyEquivalent: "")
         menu.addItem(withTitle: "Stop Playing", action: #selector(stop), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(login)
